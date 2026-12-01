@@ -15,9 +15,11 @@ from code2graph import (
 class PythonApiTests(unittest.TestCase):
     def test_build_graph_tiers_and_ffi(self):
         # Default tier remains "name" for backward compatibility.
-        provider = extract("alpha.py", "def helper():\n    pass\n")
+        # Two same-named definitions force NameOnly fan-out in SymbolTableResolver.
+        provider_a = extract("alpha.py", "def helper():\n    pass\n")
+        provider_b = extract("beta.py", "def helper():\n    pass\n")
         unimported_caller = extract("caller.py", "def run():\n    helper()\n")
-        default_graph = build_graph([provider, unimported_caller])
+        default_graph = build_graph([provider_a, provider_b, unimported_caller])
         self.assertTrue(
             any(
                 e["provenance"] == "SymbolTable" and e["confidence"] == "NameOnly"
@@ -36,9 +38,13 @@ class PythonApiTests(unittest.TestCase):
         )
 
         # "scope" excludes NameOnly SymbolTable edges, while "dense" includes them.
-        scoped_unimported = build_graph([provider, unimported_caller], tier="scope")
+        scoped_unimported = build_graph(
+            [provider_a, provider_b, unimported_caller], tier="scope"
+        )
         self.assertEqual(scoped_unimported["edges"], [])
-        dense_unimported = build_graph([provider, unimported_caller], tier="dense")
+        dense_unimported = build_graph(
+            [provider_a, provider_b, unimported_caller], tier="dense"
+        )
         self.assertTrue(
             any(
                 e["provenance"] == "SymbolTable" and e["confidence"] == "NameOnly"
@@ -71,7 +77,7 @@ class PythonApiTests(unittest.TestCase):
             )
 
         with self.assertRaisesRegex(ValueError, "unknown tier"):
-            build_graph([provider], tier="invalid")
+            build_graph([provider_a], tier="invalid")
 
     def test_extract_with_bindings_include_defaults(self):
         sql_src = 'cursor.execute("SELECT id FROM users")\n'
@@ -199,9 +205,9 @@ class PythonApiTests(unittest.TestCase):
         inc.remove("does_not_exist.py")
         self.assertEqual(inc.file_count(), 2)
 
-        # Invalid FileFacts raises ValueError and leaves store untouched.
+        # Structurally invalid FileFacts raises ValueError and leaves store untouched.
         bad = extract("broken.py", "def broken():\n    pass\n")
-        bad["symbols"][0]["file"] = "other.py"
+        bad["scopes"][0]["parent"] = 999
         with self.assertRaises(ValueError):
             inc.upsert(bad)
         self.assertEqual(inc.file_count(), 2)
