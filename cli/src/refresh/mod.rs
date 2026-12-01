@@ -17,6 +17,6 @@ pub use prepare::{
     prepare_refresh_candidate, prepare_refresh_candidate_with,
 };
 pub(crate) use publish::cache_omission;
-pub use publish::{PublishedRefresh, prepare_and_publish, prepare_and_publish_with};
+pub use publish::prepare_and_publish;
 pub use resolve::{PriorScopeState, ResolveCandidateInputs, ResolvedCandidate, resolve_candidate};
 pub use types::{ExtractionError, MAX_REFRESH_ATTEMPTS};

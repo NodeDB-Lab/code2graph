@@ -31,6 +31,5 @@ pub(crate) use store::{reset_whole_graph_loads, whole_graph_loads};
 pub(crate) use testing::single_file_candidate;
 pub use types::{
     ActiveSnapshotMetadata, CacheCompleteness, CacheOmission, CachedFileMetadata,
-    CandidateCompleteness, CandidateFileRecord, CandidateSnapshot, CompatibilityRecord,
-    LoadedSnapshot, ResolverCacheTier,
+    CandidateFileRecord, CandidateSnapshot, CompatibilityRecord, LoadedSnapshot, ResolverCacheTier,
 };
