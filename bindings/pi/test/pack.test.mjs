@@ -45,8 +45,10 @@ test("npm package allowlist ships only Pi runtime resources", () => {
       encoding: "utf8",
     }),
   );
-  assert.match(manifest, /^\^?0\.0\.0-beta\.(\d+)$/);
-  const beta = Number(manifest.match(/beta\.(\d+)$/)?.[1]);
-  assert(beta >= 7, `requires lossless SymbolId support, got ${manifest}`);
+  const semverMatch = String(manifest).match(/^\^?(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/);
+  assert(semverMatch, `expected valid @nodedb-lab/code2graph version, got ${manifest}`);
+  const [, major, minor, , beta] = semverMatch;
+  const supported = Number(major) > 0 || Number(minor) >= 1 || (beta !== undefined && Number(beta) >= 7);
+  assert(supported, `requires lossless SymbolId support, got ${manifest}`);
   assert(!String(manifest).match(/file:|link:|workspace:|\//));
 });
