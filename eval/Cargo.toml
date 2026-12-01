@@ -18,7 +18,7 @@ default-run = "code2graph-eval"
 # Off by default: the SCIP-oracle generation path. Only maintainers run this to
 # regenerate committed `oracle.edges` from a committed `index.scip`. The default
 # build and `cargo test` never compile it, so `scip`/`protobuf` stay out of the
-# normal dependency graph. (`scip` 0.8 is rust-protobuf based, hence `protobuf`.)
+# normal dependency graph. (`scip` 0.10 is rust-protobuf based, hence `protobuf`.)
 oracle-regen = ["dep:scip", "dep:protobuf"]
 
 [dependencies]
