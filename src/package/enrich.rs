@@ -50,11 +50,6 @@ fn rewrite_source_module(source_module: &mut Option<String>, package: &Package) 
     }
 }
 
-/// Backwards-compatible name for [`enrich_file_facts`].
-pub fn enrich(facts: &mut FileFacts, package: &Package) {
-    enrich_file_facts(facts, package);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,7 +207,7 @@ mod tests {
             }],
         };
 
-        enrich(&mut facts, &pkg);
+        enrich_file_facts(&mut facts, &pkg);
 
         assert_eq!(facts.symbols[0].id.to_scip_string(), expected_scip);
 
