@@ -257,14 +257,14 @@ jobs:
             else
               npm publish "$tarball" --access public --provenance --tag "${{ needs.validate.outputs.is_prerelease == 'true' && 'next' || 'latest' }}"
             fi
-            for _ in {1..30}; do
+            for _ in {1..60}; do
               if npm view "$name@$version" version >/dev/null 2>&1; then
                 remote="$(mktemp -d)"
                 npm pack "$name@$version" --pack-destination "$remote"
                 python3 scripts/release/artifact_manifest.py compare-npm --local "$tarball" --remote "$(find "$remote" -name '*.tgz' -print -quit)"
                 return
               fi
-              sleep 2
+              sleep 5
             done
             return 1
           }
