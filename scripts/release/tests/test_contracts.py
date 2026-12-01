@@ -307,4 +307,10 @@ class WorkflowContractTests(unittest.TestCase):
         for action, pinned in refs.items():
             self.assertEqual(len(pinned), 1, f"{action} is pinned at {sorted(pinned)}")
 
+    def test_npm_repository_url_matches_canonical_github_casing(self):
+        expected = "git+https://github.com/NodeDB-Lab/code2graph.git"
+        for manifest_rel in ("bindings/node/package.json", "bindings/pi/package.json"):
+            manifest = json.loads((ROOT / manifest_rel).read_text())
+            self.assertEqual(manifest["repository"]["url"], expected, manifest_rel)
+
 if __name__ == "__main__": unittest.main()

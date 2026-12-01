@@ -6,12 +6,12 @@
   "author": "NodeDB Lab",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nodedb-lab/code2graph.git",
+    "url": "git+https://github.com/NodeDB-Lab/code2graph.git",
     "directory": "bindings/pi"
   },
-  "homepage": "https://github.com/nodedb-lab/code2graph/tree/main/bindings/pi#readme",
+  "homepage": "https://github.com/NodeDB-Lab/code2graph/tree/main/bindings/pi#readme",
   "bugs": {
-    "url": "https://github.com/nodedb-lab/code2graph/issues"
+    "url": "https://github.com/NodeDB-Lab/code2graph/issues"
   },
   "keywords": [
     "pi-package",
