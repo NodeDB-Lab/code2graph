@@ -164,11 +164,15 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Build Python wheel (maturin)
+      - name: Build and test Python wheel (maturin)
         if: matrix.os == 'ubuntu-latest'
         run: |
           pip install maturin
-          maturin build --release -m bindings/python/Cargo.toml
+          maturin build --release --out /tmp/py-wheels -m bindings/python/Cargo.toml
+          python3 -m venv /tmp/py-smoke
+          . /tmp/py-smoke/bin/activate
+          pip install /tmp/py-wheels/*.whl
+          python -m unittest discover -s bindings/python/tests -p 'test_*.py'
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
