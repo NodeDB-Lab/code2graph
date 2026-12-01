@@ -32,12 +32,12 @@
 //!   SCIP rendering is display/interoperability only.
 //! - **Resolution** ([`resolve`]) is a tier seam: the fast recall-first
 //!   [`SymbolTableResolver`] (name matching, all languages, `NameOnly` edges) and
-//!   the precise scope-aware [`ScopeGraphResolver`] (lexical-scope + import +
-//!   qualified-path resolution, `Scoped`/`Exact` edges, Rust/Python/TypeScript)
-//!   emit the
-//!   **same** schema, tagging every edge with a [`graph::Confidence`] and a
-//!   [`graph::Provenance`] (which analysis derived it, orthogonal to confidence).
-//!   A consumer picks the tier; the output shape is identical.
+//!   the precise scope-aware [`ScopeGraphResolver`] (lexical-scope, import,
+//!   qualified-path, and re-export resolution across all 23 languages,
+//!   `Scoped`/`Exact` edges) emit the **same** schema, tagging every edge with a
+//!   [`graph::Confidence`] and a [`graph::Provenance`] (which analysis derived
+//!   it, orthogonal to confidence). A consumer picks the tier; the output shape
+//!   is identical.
 //! - **Cross-language bridges** ([`FfiBridgeResolver`]) link call sites to FFI
 //!   exports (Rust `#[no_mangle]` → C, today) across a language boundary,
 //!   deterministically and with honest confidence — composable on top of any tier.
