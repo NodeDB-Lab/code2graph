@@ -248,9 +248,19 @@ fn rust_namespaces(file: &str) -> Vec<String> {
 }
 
 fn collect_symbols(root: &Node, ctx: &ExtractCtx, namespaces: &[String]) -> Vec<Symbol> {
-    let bytes = ctx.bytes;
     let mut out = Vec::new();
-    for child in root.children(&mut root.walk()) {
+    collect_symbols_into(root, ctx, namespaces, &mut out);
+    out
+}
+
+fn collect_symbols_into(
+    container: &Node,
+    ctx: &ExtractCtx,
+    namespaces: &[String],
+    out: &mut Vec<Symbol>,
+) {
+    let bytes = ctx.bytes;
+    for child in container.children(&mut container.walk()) {
         let (kind, leaf) = match child.kind() {
             "function_item" => {
                 let Some(name) = child_text(&child, "identifier", bytes) else {
@@ -319,7 +329,7 @@ fn collect_symbols(root: &Node, ctx: &ExtractCtx, namespaces: &[String]) -> Vec<
             "impl_item" => {
                 let type_name = impl_type_name(&child, bytes);
                 if child.child_by_field_name("trait").is_none() {
-                    collect_impl_members(&child, ctx, namespaces, &type_name, &mut out);
+                    collect_impl_members(&child, ctx, namespaces, &type_name, out);
                 }
                 continue;
             }
@@ -362,20 +372,29 @@ fn collect_symbols(root: &Node, ctx: &ExtractCtx, namespaces: &[String]) -> Vec<
         // — they are implicitly public whenever the trait is public, so we pass
         // `Visibility::Public` for all trait members.
         if kind == SymbolKind::Trait {
-            collect_trait_members(&child, ctx, namespaces, &sym_name, &mut out);
+            collect_trait_members(&child, ctx, namespaces, &sym_name, out);
         }
 
         // For struct/enum definitions, emit symbols for their fields/variants so
         // consumers can address them by their SCIP identity (`…/S#field.`,
         // `…/E#Variant.`).
         if kind == SymbolKind::Struct {
-            collect_struct_fields(&child, ctx, namespaces, &sym_name, &mut out);
+            collect_struct_fields(&child, ctx, namespaces, &sym_name, out);
         }
         if kind == SymbolKind::Enum {
-            collect_enum_variants(&child, ctx, namespaces, &sym_name, &mut out);
+            collect_enum_variants(&child, ctx, namespaces, &sym_name, out);
+        }
+
+        // Recurse into inline `mod foo { … }` bodies so nested items inherit the
+        // module's namespace path.
+        if kind == SymbolKind::Module
+            && let Some(body) = child.child_by_field_name("body")
+        {
+            let mut nested = namespaces.to_vec();
+            nested.push(sym_name);
+            collect_symbols_into(&body, ctx, &nested, out);
         }
     }
-    out
 }
 
 /// Walk an inherent `impl_item` node and emit member symbols (all visibilities).
@@ -4031,5 +4050,126 @@ impl std::fmt::Display for Point {
             "query-binding edge must carry Confidence::NameOnly, got {:?}",
             e.confidence
         );
+    }
+
+    #[test]
+    fn inline_mod_extracts_nested_symbols_with_module_namespace() {
+        let src = r#"
+mod external;
+pub mod inner {
+    pub fn f() {}
+    pub struct S { pub x: i32 }
+    pub enum E { A }
+    pub trait T { fn m(&self); }
+    pub type Alias = u32;
+    pub const C: usize = 1;
+    pub static ST: usize = 2;
+    impl S {
+        pub fn method(&self) {}
+    }
+    pub mod deep {
+        pub fn g() {}
+    }
+}
+"#;
+        let file = "src/lib.rs";
+        let facts = RustExtractor.extract(src, file).unwrap();
+        crate::validate_file_facts_with_context(
+            &facts,
+            crate::FileFactsValidationContext {
+                expected_file: file,
+                expected_language: Language::Rust,
+                source_len: src.len(),
+            },
+        )
+        .unwrap();
+
+        let by_id = |suffix: &str| -> Option<&Symbol> {
+            facts
+                .symbols
+                .iter()
+                .find(|s| s.id.to_scip_string().ends_with(suffix))
+        };
+
+        // External `mod external;` must NOT emit a Module symbol.
+        assert!(
+            !facts
+                .symbols
+                .iter()
+                .any(|s| s.kind == SymbolKind::Module && s.name == "external"),
+            "body-less `mod external;` must not emit a Module symbol"
+        );
+        assert!(
+            facts
+                .references
+                .iter()
+                .any(|r| r.role == RefRole::ModuleRef && r.name == "external"),
+            "body-less `mod external;` must still emit a ModuleRef"
+        );
+
+        let inner_mod = by_id("inner/").expect("inline mod inner symbol");
+        assert_eq!(inner_mod.kind, SymbolKind::Module);
+
+        let f_sym = by_id("inner/f().").expect("fn f inside inline mod");
+        assert_eq!(f_sym.kind, SymbolKind::Function);
+        assert_eq!(f_sym.visibility, Visibility::Public);
+
+        let s_sym = by_id("inner/S#").expect("struct S inside inline mod");
+        assert_eq!(s_sym.kind, SymbolKind::Struct);
+
+        let x_sym = by_id("inner/S#x.").expect("field x inside inline mod struct");
+        assert_eq!(x_sym.kind, SymbolKind::Field);
+
+        let e_sym = by_id("inner/E#").expect("enum E inside inline mod");
+        assert_eq!(e_sym.kind, SymbolKind::Enum);
+        assert!(
+            by_id("inner/E#A.").is_some(),
+            "enum variant inside inline mod"
+        );
+
+        let t_sym = by_id("inner/T#").expect("trait T inside inline mod");
+        assert_eq!(t_sym.kind, SymbolKind::Trait);
+        assert!(
+            by_id("inner/T#m().").is_some(),
+            "trait method inside inline mod"
+        );
+
+        assert_eq!(
+            by_id("inner/Alias#")
+                .expect("type alias inside inline mod")
+                .kind,
+            SymbolKind::TypeAlias
+        );
+        assert_eq!(
+            by_id("inner/C.").expect("const inside inline mod").kind,
+            SymbolKind::Const
+        );
+        assert_eq!(
+            by_id("inner/ST.").expect("static inside inline mod").kind,
+            SymbolKind::Static
+        );
+        assert_eq!(
+            by_id("inner/S#method().")
+                .expect("impl method inside inline mod")
+                .kind,
+            SymbolKind::Method
+        );
+
+        let deep_mod = by_id("inner/deep/").expect("nested inline mod deep");
+        assert_eq!(deep_mod.kind, SymbolKind::Module);
+        let g_sym = by_id("inner/deep/g().").expect("fn g inside nested inline mod");
+        assert_eq!(g_sym.kind, SymbolKind::Function);
+    }
+
+    #[test]
+    fn inline_mod_in_submodule_file_extends_file_namespace() {
+        let src = "pub mod sub { pub fn run() {} }";
+        let facts = RustExtractor.extract(src, "src/auth/mod.rs").unwrap();
+        let run = facts
+            .symbols
+            .iter()
+            .find(|s| s.name == "run")
+            .expect("fn run inside inline mod");
+        assert_eq!(run.id.to_scip_string(), "codegraph . . . auth/sub/run().");
     }
 }
