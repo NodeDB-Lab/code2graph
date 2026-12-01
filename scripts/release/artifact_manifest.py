@@ -24,8 +24,8 @@ NODE_TARGETS = {
     "@nodedb-lab/code2graph-win32-x64-msvc": ("win32", "x64", None),
 }
 PYTHON_TARGETS = {
-    "linux-x64-gnu": r"manylinux(?:_[0-9_]+)?_x86_64(?:\.manylinux[0-9_]+_x86_64)?",
-    "linux-arm64-gnu": r"manylinux(?:_[0-9_]+)?_aarch64(?:\.manylinux[0-9_]+_aarch64)?",
+    "linux-x64-gnu": r"manylinux[0-9_]+_x86_64(?:\.manylinux[0-9_]+_x86_64)?",
+    "linux-arm64-gnu": r"manylinux[0-9_]+_aarch64(?:\.manylinux[0-9_]+_aarch64)?",
     "linux-x64-musl": r"musllinux_1_2_x86_64",
     "darwin-x64": r"macosx_[0-9_]+_x86_64",
     "darwin-arm64": r"macosx_[0-9_]+_arm64",

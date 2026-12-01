@@ -156,6 +156,19 @@ class ManifestTests(unittest.TestCase):
             platform.unlink()
             with self.assertRaises(ValueError): artifact_manifest.verify(verify)
 
+    def test_manifest_accepts_manylinux2014_first_tag_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_bundle(root)
+            python = root / "python"
+            py_version = artifact_manifest.pep440(self.VERSION)
+            for arch in ("x86_64", "aarch64"):
+                old = python / f"code2graph_rs-{py_version}-cp39-abi3-manylinux_2_17_{arch}.manylinux2014_{arch}.whl"
+                new = python / f"code2graph_rs-{py_version}-cp39-abi3-manylinux2014_{arch}.manylinux_2_17_{arch}.whl"
+                old.rename(new)
+            contract = artifact_manifest.bundle_contract(root, self.VERSION)
+            self.assertEqual(set(contract["python"]["targets"]), set(artifact_manifest.PYTHON_TARGETS))
+
     def test_matrix_rejects_extra_target_and_root_dependency_drift(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); self.make_bundle(root)
