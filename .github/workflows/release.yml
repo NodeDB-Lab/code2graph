@@ -315,10 +315,9 @@ jobs:
         with:
           tag_name: ${{ inputs.tag }}
           name: code2graph ${{ needs.validate.outputs.version }}
-          target_commitish: ${{ needs.validate.outputs.source_sha }}
           generate_release_notes: true
+          draft: false
           prerelease: false
-          make_latest: true
           files: bundle/**
           fail_on_unmatched_files: true
           overwrite_files: true
@@ -327,13 +326,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          SHA: ${{ needs.validate.outputs.source_sha }}
         run: |
           set -euo pipefail
           mapfile -t expected < <(find bundle -type f -printf '%f\n' | sort)
           release_json="$(gh api "/repos/$GITHUB_REPOSITORY/releases/tags/$TAG")"
           test "$(jq -r .tag_name <<<"$release_json")" = "$TAG"
-          test "$(jq -r .target_commitish <<<"$release_json")" = "$SHA"
           test "$(jq -r .prerelease <<<"$release_json")" = false
           mapfile -t actual < <(jq -r '.assets[].name' <<<"$release_json" | sort)
           test "${actual[*]}" = "${expected[*]}" || { echo "GitHub release attachment set mismatch" >&2; exit 1; }
