@@ -697,7 +697,9 @@ if (!nativeBinding) {
 
 module.exports = nativeBinding
 module.exports.GraphIndex = nativeBinding.GraphIndex
+module.exports.IncrementalGraph = nativeBinding.IncrementalGraph
 module.exports.buildGraph = nativeBinding.buildGraph
 module.exports.extract = nativeBinding.extract
+module.exports.extractFiles = nativeBinding.extractFiles
 module.exports.extractWithBindings = nativeBinding.extractWithBindings
 module.exports.languageOf = nativeBinding.languageOf

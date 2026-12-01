@@ -140,18 +140,30 @@ pub(crate) fn build_subgraph(f: &FileFacts) -> FileSubgraph {
         bindings_by_scope.entry(b.scope).or_default().push(b);
     }
 
+    let root_module_path = symbols
+        .iter()
+        .filter(|s| s.kind == crate::graph::types::SymbolKind::Module)
+        .max_by_key(|s| s.span.len())
+        .map(module_namespaces_for_reexport)
+        .unwrap_or_default();
+
     // Precompute normalized import-path segments once per unique from_path.
     // Many references in a file can resolve to the same import binding (e.g. an
     // imported name used 50 times); without this cache, `normalize_from_path`
-    // would re-split and re-filter the same string on every such reference. The
-    // cache borrows `from_path` strings and segment slices from `f.bindings`,
-    // which lives for the whole function — lifetimes are fine.
-    let mut import_segs_cache: HashMap<&str, Vec<&str>> = HashMap::default();
+    // would re-split and re-filter the same string on every such reference.
+    let mut import_segs_cache: HashMap<&str, Vec<String>> = HashMap::default();
     for b in &f.bindings {
         if let BindingTarget::Import(fp) = &b.target {
-            import_segs_cache
-                .entry(fp.as_str())
-                .or_insert_with(|| normalize_from_path(fp.as_str()));
+            import_segs_cache.entry(fp.as_str()).or_insert_with(|| {
+                if fp.starts_with('.') {
+                    resolve_module_source_path(f, &root_module_path, fp.as_str())
+                } else {
+                    normalize_from_path(fp.as_str())
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                }
+            });
         }
     }
 
@@ -357,18 +369,30 @@ pub(crate) fn build_subgraph(f: &FileFacts) -> FileSubgraph {
             }
             BindingKind::Import => {
                 if let BindingTarget::Import(from_path) = &binding.target {
-                    let segs: &[&str] = import_segs_cache
+                    if binding.name == "*" {
+                        continue;
+                    }
+                    let segs: &[String] = import_segs_cache
                         .get(from_path.as_str())
                         .map(Vec::as_slice)
                         .unwrap_or(&[]);
+                    let lookup_name = if r.role == RefRole::Import {
+                        match r.imported_name.as_deref() {
+                            Some("*") => continue,
+                            Some(orig) => orig.to_owned(),
+                            None => binding.name.clone(),
+                        }
+                    } else {
+                        binding.name.clone()
+                    };
                     if !segs.is_empty() {
                         // Among global symbols sharing the imported name, the
                         // stitch phase finds the UNIQUE one whose namespace chain
                         // ends with the import path segments.
                         pending.push(PendingRef {
                             from,
-                            name: binding.name.clone(),
-                            segs: segs.iter().copied().map(str::to_string).collect(),
+                            name: lookup_name,
+                            segs: segs.to_vec(),
                             role: r.role,
                             occ: r.occ.clone(),
                             confidence: Confidence::Exact,
@@ -395,6 +419,115 @@ pub(crate) fn build_subgraph(f: &FileFacts) -> FileSubgraph {
     }
 }
 
+fn module_namespaces_for_reexport(module: &Symbol) -> Vec<String> {
+    let mut module_path: Vec<String> = module.id.namespaces_iter().map(str::to_owned).collect();
+    if module_path.len() == 1 && matches!(module_path[0].as_str(), "lib" | "main" | "__init__") {
+        module_path.clear();
+    }
+    module_path
+}
+
+fn is_python_init_file(file: &str) -> bool {
+    file == "__init__.py"
+        || file.ends_with("/__init__.py")
+        || file == "__init__.pyi"
+        || file.ends_with("/__init__.pyi")
+}
+
+fn is_js_barrel_lang(lang: &str) -> bool {
+    matches!(lang, "typescript" | "javascript" | "svelte")
+}
+
+/// Resolve an import/re-export `source` (`from_path`) into normalized target
+/// module namespace segments relative to `module_path` when relative, or from
+/// root when absolute/package-scoped.
+fn resolve_module_source_path(
+    facts: &FileFacts,
+    module_path: &[String],
+    source: &str,
+) -> Vec<String> {
+    if facts.lang == "rust"
+        || source == "crate"
+        || source.starts_with("crate::")
+        || source == "super"
+        || source.starts_with("super::")
+        || source == "self"
+        || source.starts_with("self::")
+        || source.contains("::")
+    {
+        if source == "crate" || source.starts_with("crate::") {
+            return normalize_from_path(source)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+        }
+        let super_count = source
+            .split("::")
+            .take_while(|segment| *segment == "super")
+            .count();
+        let mut path = module_path.to_vec();
+        for _ in 0..super_count {
+            path.pop();
+        }
+        path.extend(normalize_from_path(source).into_iter().map(str::to_owned));
+        return path;
+    }
+
+    if source.starts_with("./") || source.starts_with("../") {
+        let mut path = module_path.to_vec();
+        path.pop();
+        for seg in source.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    path.pop();
+                }
+                _ => path.push(seg.to_owned()),
+            }
+        }
+        let ends_at_dir = matches!(source.rsplit('/').next(), Some("" | "." | ".."));
+        if path.is_empty() && is_js_barrel_lang(&facts.lang) && ends_at_dir {
+            path.push("index".to_owned());
+        }
+        return path;
+    }
+
+    if source.starts_with('.') {
+        if is_js_barrel_lang(&facts.lang) && (source == "." || source == "..") {
+            let mut path = module_path.to_vec();
+            path.pop();
+            if source == ".." {
+                path.pop();
+            }
+            if path.is_empty() {
+                path.push("index".to_owned());
+            }
+            return path;
+        }
+        let dot_count = source.bytes().take_while(|&b| b == b'.').count();
+        let pops = if is_python_init_file(&facts.file) {
+            dot_count.saturating_sub(1)
+        } else {
+            dot_count
+        };
+        let mut path = module_path.to_vec();
+        for _ in 0..pops {
+            path.pop();
+        }
+        path.extend(
+            normalize_from_path(&source[dot_count..])
+                .into_iter()
+                .map(str::to_owned),
+        );
+        return path;
+    }
+
+    normalize_from_path(source)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Walk lexical scopes outward from `start` looking for the binding that the
 /// name resolves to. Returns the winning binding (caller dispatches on kind).
 ///
@@ -406,6 +539,11 @@ fn collect_reexports(facts: &FileFacts, symbols: &[Symbol]) -> Vec<ReExport> {
         .iter()
         .filter(|reference| reference.role == RefRole::Import && reference.is_reexport)
         .filter_map(|reference| {
+            // `export * as ns from './x'` re-exports a namespace object rather than
+            // forwarding individual symbols onto the enclosing module.
+            if reference.name != "*" && reference.imported_name.as_deref() == Some("*") {
+                return None;
+            }
             let source = reference.from_path.as_deref()?;
             let module = symbols
                 .iter()
@@ -414,39 +552,18 @@ fn collect_reexports(facts: &FileFacts, symbols: &[Symbol]) -> Vec<ReExport> {
                         && symbol.span.contains(reference.occ.byte)
                 })
                 .min_by_key(|symbol| symbol.span.end.saturating_sub(symbol.span.start))?;
-            let mut module_path: Vec<String> =
-                module.id.namespaces_iter().map(str::to_owned).collect();
-            if module_path.len() == 1 && matches!(module_path[0].as_str(), "lib" | "main") {
-                module_path.clear();
-            }
-            let super_count = source
-                .split("::")
-                .take_while(|segment| *segment == "super")
-                .count();
-            let mut source_path = if source == "crate" || source.starts_with("crate::") {
-                normalize_from_path(source)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect()
-            } else if super_count > 0 {
-                let mut path = module_path.clone();
-                for _ in 0..super_count {
-                    path.pop();
-                }
-                path.extend(normalize_from_path(source).into_iter().map(str::to_owned));
-                path
+            let module_path = module_namespaces_for_reexport(module);
+            let mut source_path = resolve_module_source_path(facts, &module_path, source);
+            let leaf = if reference.name == "*" {
+                "*".to_owned()
             } else {
-                let mut path = module_path.clone();
-                path.extend(normalize_from_path(source).into_iter().map(str::to_owned));
-                path
-            };
-            source_path.push(
                 reference
                     .imported_name
                     .as_ref()
                     .unwrap_or(&reference.name)
-                    .clone(),
-            );
+                    .clone()
+            };
+            source_path.push(leaf);
             Some(ReExport {
                 module_path,
                 name: reference.name.clone(),
@@ -617,5 +734,246 @@ mod tests {
             type_edges, 0,
             "two same-named definitions → ambiguous → no edge (precision preserved)"
         );
+    }
+}
+
+#[cfg(test)]
+mod reexport_tests {
+    use super::*;
+    use crate::graph::types::{
+        BindingTarget, ByteSpan, Reference, ScopeKind, SymbolKind, Visibility,
+    };
+    use crate::symbol::Descriptor;
+
+    fn mk_module(lang: &str, file: &str, ns: &[&str], len: usize) -> Symbol {
+        let descriptors = ns
+            .iter()
+            .map(|s| Descriptor::Namespace((*s).to_owned()))
+            .collect();
+        Symbol {
+            id: SymbolId::global(lang, descriptors),
+            name: ns.last().copied().unwrap_or("").to_owned(),
+            kind: SymbolKind::Module,
+            visibility: Visibility::Public,
+            entry_points: Vec::new(),
+            file: file.to_owned(),
+            line: 1,
+            span: ByteSpan { start: 0, end: len },
+            signature: String::new(),
+        }
+    }
+
+    fn mk_fn(lang: &str, file: &str, ns: &[&str], name: &str) -> Symbol {
+        let mut descriptors: Vec<Descriptor> = ns
+            .iter()
+            .map(|s| Descriptor::Namespace((*s).to_owned()))
+            .collect();
+        descriptors.push(Descriptor::Method {
+            name: name.to_owned(),
+            disambiguator: crate::symbol::MethodDisambiguator::empty(),
+        });
+        Symbol {
+            id: SymbolId::global(lang, descriptors),
+            name: name.to_owned(),
+            kind: SymbolKind::Function,
+            visibility: Visibility::Public,
+            entry_points: Vec::new(),
+            file: file.to_owned(),
+            line: 1,
+            span: ByteSpan { start: 0, end: 10 },
+            signature: String::new(),
+        }
+    }
+
+    #[test]
+    fn collect_reexports_normalizes_ts_and_python_paths() {
+        let ts_facts = FileFacts {
+            file: "src/auth/index.ts".to_owned(),
+            lang: "typescript".to_owned(),
+            symbols: vec![mk_module(
+                "typescript",
+                "src/auth/index.ts",
+                &["src", "auth", "index"],
+                40,
+            )],
+            references: vec![
+                Reference {
+                    name: "PublicFn".to_owned(),
+                    occ: Occurrence {
+                        file: "src/auth/index.ts".to_owned(),
+                        line: 1,
+                        col: 0,
+                        byte: 5,
+                    },
+                    role: RefRole::Import,
+                    source_module: None,
+                    from_path: Some("./impl".to_owned()),
+                    is_reexport: true,
+                    imported_name: Some("internalFn".to_owned()),
+                    qualifier: None,
+                    scope: Some(0),
+                    type_ref_ctx: None,
+                    cross_artifact: false,
+                    self_receiver: false,
+                },
+                Reference {
+                    name: "*".to_owned(),
+                    occ: Occurrence {
+                        file: "src/auth/index.ts".to_owned(),
+                        line: 2,
+                        col: 0,
+                        byte: 25,
+                    },
+                    role: RefRole::Import,
+                    source_module: None,
+                    from_path: Some("../shared/wild".to_owned()),
+                    is_reexport: true,
+                    imported_name: Some("*".to_owned()),
+                    qualifier: None,
+                    scope: Some(0),
+                    type_ref_ctx: None,
+                    cross_artifact: false,
+                    self_receiver: false,
+                },
+            ],
+            scopes: vec![Scope {
+                parent: None,
+                span: ByteSpan { start: 0, end: 40 },
+                kind: ScopeKind::Module,
+            }],
+            bindings: Vec::new(),
+            ffi_exports: Vec::new(),
+        };
+
+        let ts_reexports = collect_reexports(&ts_facts, &ts_facts.symbols);
+        assert_eq!(ts_reexports.len(), 2);
+        assert_eq!(ts_reexports[0].module_path, vec!["src", "auth", "index"]);
+        assert_eq!(ts_reexports[0].name, "PublicFn");
+        assert_eq!(
+            ts_reexports[0].source_path,
+            vec!["src", "auth", "impl", "internalFn"]
+        );
+        assert_eq!(ts_reexports[1].name, "*");
+        assert_eq!(
+            ts_reexports[1].source_path,
+            vec!["src", "shared", "wild", "*"]
+        );
+
+        let py_facts = FileFacts {
+            file: "src/pkg/sub/__init__.py".to_owned(),
+            lang: "python".to_owned(),
+            symbols: vec![mk_module(
+                "python",
+                "src/pkg/sub/__init__.py",
+                &["pkg", "sub"],
+                40,
+            )],
+            references: vec![Reference {
+                name: "Helper".to_owned(),
+                occ: Occurrence {
+                    file: "src/pkg/sub/__init__.py".to_owned(),
+                    line: 1,
+                    col: 0,
+                    byte: 5,
+                },
+                role: RefRole::Import,
+                source_module: None,
+                from_path: Some("..base".to_owned()),
+                is_reexport: true,
+                imported_name: None,
+                qualifier: None,
+                scope: Some(0),
+                type_ref_ctx: None,
+                cross_artifact: false,
+                self_receiver: false,
+            }],
+            scopes: vec![Scope {
+                parent: None,
+                span: ByteSpan { start: 0, end: 40 },
+                kind: ScopeKind::Module,
+            }],
+            bindings: Vec::new(),
+            ffi_exports: Vec::new(),
+        };
+
+        let py_reexports = collect_reexports(&py_facts, &py_facts.symbols);
+        assert_eq!(py_reexports.len(), 1);
+        assert_eq!(py_reexports[0].module_path, vec!["pkg", "sub"]);
+        assert_eq!(py_reexports[0].source_path, vec!["pkg", "base", "Helper"]);
+    }
+
+    #[test]
+    fn relative_import_from_subpackage_builds_non_empty_pending_ref() {
+        use super::super::stitch::{GlobalIndex, stitch};
+
+        let def_facts = FileFacts {
+            file: "src/pkg/__init__.py".to_owned(),
+            lang: "python".to_owned(),
+            symbols: vec![
+                mk_module("python", "src/pkg/__init__.py", &["pkg"], 30),
+                mk_fn("python", "src/pkg/__init__.py", &["pkg"], "shared"),
+            ],
+            references: Vec::new(),
+            scopes: vec![Scope {
+                parent: None,
+                span: ByteSpan { start: 0, end: 30 },
+                kind: ScopeKind::Module,
+            }],
+            bindings: Vec::new(),
+            ffi_exports: Vec::new(),
+        };
+        let consumer_facts = FileFacts {
+            file: "src/pkg/worker.py".to_owned(),
+            lang: "python".to_owned(),
+            symbols: vec![mk_module(
+                "python",
+                "src/pkg/worker.py",
+                &["pkg", "worker"],
+                40,
+            )],
+            references: vec![Reference {
+                name: "shared".to_owned(),
+                occ: Occurrence {
+                    file: "src/pkg/worker.py".to_owned(),
+                    line: 1,
+                    col: 0,
+                    byte: 5,
+                },
+                role: RefRole::Import,
+                source_module: None,
+                from_path: Some(".".to_owned()),
+                is_reexport: false,
+                imported_name: None,
+                qualifier: None,
+                scope: Some(0),
+                type_ref_ctx: None,
+                cross_artifact: false,
+                self_receiver: false,
+            }],
+            scopes: vec![Scope {
+                parent: None,
+                span: ByteSpan { start: 0, end: 40 },
+                kind: ScopeKind::Module,
+            }],
+            bindings: vec![Binding {
+                scope: 0,
+                name: "shared".to_owned(),
+                intro: 5,
+                kind: BindingKind::Import,
+                target: BindingTarget::Import(".".to_owned()),
+                type_name: None,
+            }],
+            ffi_exports: Vec::new(),
+        };
+
+        let def_sub = build_subgraph(&def_facts);
+        let consumer_sub = build_subgraph(&consumer_facts);
+        assert_eq!(consumer_sub.pending.len(), 1);
+        assert_eq!(consumer_sub.pending[0].segs, vec!["pkg"]);
+
+        let index = GlobalIndex::from_subgraphs(&[def_sub, consumer_sub.clone()]);
+        let edges = stitch(&consumer_sub.pending, &index);
+        assert_eq!(edges.len(), 1);
+        assert!(edges[0].to.to_scip_string().ends_with("pkg/shared()."));
     }
 }

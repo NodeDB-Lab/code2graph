@@ -23,9 +23,10 @@ pub struct GraphPage<T, C> {
 
 /// Storage-neutral ordered graph access.
 ///
-/// Callers must use a nonzero page limit, and implementations treat `after` as
-/// exclusive. Database-backed adapters belong at the consumer boundary; this
-/// crate remains storage-free.
+/// Passing `limit == 0` returns an empty [`GraphPage`] (`items: vec![]`,
+/// `next: None`), and implementations treat `after` as exclusive.
+/// Database-backed adapters belong at the consumer boundary; this crate remains
+/// storage-free.
 pub trait GraphRead {
     /// Backend failure type.
     type Error;
@@ -108,7 +109,12 @@ fn page_by<T: Clone, C: Ord + Clone>(
     after: Option<&C>,
     limit: usize,
 ) -> GraphPage<T, C> {
-    assert!(limit > 0, "GraphRead callers must use nonzero page limits");
+    if limit == 0 {
+        return GraphPage {
+            items: Vec::new(),
+            next: None,
+        };
+    }
     let mut values: Vec<_> = values
         .into_iter()
         .filter(|(cursor, _)| after.is_none_or(|after| cursor > after))
@@ -389,5 +395,25 @@ mod tests {
             [expected[0].clone(), expected[1].clone()]
         );
         assert!(second.next.is_none());
+    }
+
+    #[test]
+    fn zero_limit_returns_empty_page_without_panicking() {
+        let target = id("target");
+        let graph = GraphIndex::from_graph(CodeGraph {
+            symbols: vec![],
+            edges: vec![edge(&id("first"), &target, 1)],
+        })
+        .expect("index");
+        let page = GraphRead::incoming(
+            &graph,
+            &target,
+            EdgeFilter::new(Confidence::Scoped),
+            None,
+            0,
+        )
+        .expect("infallible");
+        assert!(page.items.is_empty());
+        assert!(page.next.is_none());
     }
 }

@@ -7,7 +7,7 @@ members = ["eval", "bindings/python", "bindings/node", "query", "cli"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 license = "Apache-2.0"
 readme = "README.md"
 

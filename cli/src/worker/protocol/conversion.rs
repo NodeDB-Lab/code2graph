@@ -139,6 +139,7 @@ impl From<&Symbol> for SymbolWire {
                         tag: 1,
                         value: Some(x.clone()),
                     },
+                    _ => unreachable!("unhandled EntryPoint variant: {e:?}"),
                 })
                 .collect(),
             file: s.file.clone(),
@@ -322,6 +323,7 @@ impl From<&Binding> for BindingWire {
             BindingTarget::Local => (0, None, None),
             BindingTarget::Import(x) => (1, Some(x.clone()), None),
             BindingTarget::Def(x) => (2, None, Some(id_to(x))),
+            _ => unreachable!("unhandled BindingTarget variant"),
         };
         Self {
             scope: b.scope as u64,

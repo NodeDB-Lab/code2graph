@@ -36,8 +36,8 @@ use super::{
     ExtractCtx, Extractor, MIN_REF_LEN, attach_reference_scopes, collect_call_references,
     definition_bindings, field_text, import_bindings, innermost_scope, make_symbol,
     mark_receiver_qualifier_calls, mark_self_receiver_calls, node_span, node_text,
-    one_line_signature, push_binding, push_ref, push_scope, push_type_ref, push_typed_binding,
-    simple_type_name,
+    one_line_signature, push_binding, push_import_ref, push_ref, push_scope, push_type_ref,
+    push_typed_binding, simple_type_name,
 };
 
 /// Tree-sitter query capturing call-callee identifiers.
@@ -127,12 +127,9 @@ impl Extractor for SwiftExtractor {
         collect_decls(root, &ns_descriptors, &ctx, &mut defs);
         let def_bindings = definition_bindings(&defs);
         let mut symbols = defs;
-        symbols.push(super::module_symbol(
-            Language::Swift,
-            &ns_strings,
-            file,
-            source.len(),
-        ));
+        let mod_sym = super::module_symbol(Language::Swift, &ns_strings, file, source.len());
+        let module_id = mod_sym.id.to_scip_string();
+        symbols.push(mod_sym);
 
         let mut references = collect_call_references(
             &root,
@@ -160,7 +157,7 @@ impl Extractor for SwiftExtractor {
             &mut references,
         )?;
         collect_inheritance(&root, bytes, file, &mut references);
-        collect_imports(&root, bytes, file, &mut references);
+        collect_imports(&root, bytes, file, &mut references, &module_id);
         collect_type_references(&root, bytes, file, &mut references);
         collect_read_references(&root, bytes, file, &mut references);
         collect_write_references(&root, bytes, file, &mut references);
@@ -300,14 +297,21 @@ fn collect_inheritance(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Refe
 /// Recursively walk `node` and push one `Import` reference for every
 /// `import_declaration` found.  The imported name is the leaf of the
 /// (possibly dotted) module path — `Foundation` → `Foundation`,
-/// `os.log` → `log`.
-fn collect_imports(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Reference>) {
+/// `os.log` → `log`, while `from_path` preserves the full module path.
+fn collect_imports(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+    module_id: &str,
+) {
     if node.kind() == "import_declaration" {
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
             if child.kind() == "identifier" {
-                let leaf = super::simple_type_name(node_text(&child, bytes), ".");
-                super::push_ref(out, leaf, &child, file, RefRole::Import);
+                let path = node_text(&child, bytes);
+                let leaf = super::simple_type_name(path, ".");
+                push_import_ref(out, leaf, &child, file, module_id, path);
                 break;
             }
         }
@@ -316,7 +320,7 @@ fn collect_imports(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Referenc
     // Recurse into all children so any top-level imports are reached.
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_imports(&child, bytes, file, out);
+        collect_imports(&child, bytes, file, out, module_id);
     }
 }
 
@@ -1572,6 +1576,34 @@ class S {
             imports.contains(&"log"),
             "expected 'log' (leaf of os.log) in {imports:?}"
         );
+    }
+
+    #[test]
+    fn import_carries_from_path() {
+        let src = "import Foundation\nimport MyKit.Sub\n";
+        let facts = extract(src, "Sources/App.swift");
+
+        let foundation = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "Foundation")
+            .expect("expected Import ref for 'Foundation'");
+        assert_eq!(foundation.from_path.as_deref(), Some("Foundation"));
+        assert!(foundation.source_module.is_some());
+
+        let sub = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "Sub")
+            .expect("expected Import ref for 'Sub'");
+        assert_eq!(sub.from_path.as_deref(), Some("MyKit.Sub"));
+        assert!(sub.source_module.is_some());
+
+        assert!(facts.bindings.iter().any(|b| {
+            b.kind == BindingKind::Import
+                && b.name == "Sub"
+                && b.target == crate::graph::types::BindingTarget::Import("MyKit.Sub".to_owned())
+        }));
     }
 
     // ── Tier-B scope / binding tests ─────────────────────────────────────────

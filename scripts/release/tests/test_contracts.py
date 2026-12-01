@@ -156,6 +156,19 @@ class ManifestTests(unittest.TestCase):
             platform.unlink()
             with self.assertRaises(ValueError): artifact_manifest.verify(verify)
 
+    def test_manifest_accepts_manylinux2014_first_tag_order(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_bundle(root)
+            python = root / "python"
+            py_version = artifact_manifest.pep440(self.VERSION)
+            for arch in ("x86_64", "aarch64"):
+                old = python / f"code2graph_rs-{py_version}-cp39-abi3-manylinux_2_17_{arch}.manylinux2014_{arch}.whl"
+                new = python / f"code2graph_rs-{py_version}-cp39-abi3-manylinux2014_{arch}.manylinux_2_17_{arch}.whl"
+                old.rename(new)
+            contract = artifact_manifest.bundle_contract(root, self.VERSION)
+            self.assertEqual(set(contract["python"]["targets"]), set(artifact_manifest.PYTHON_TARGETS))
+
     def test_matrix_rejects_extra_target_and_root_dependency_drift(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); self.make_bundle(root)
@@ -244,11 +257,22 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("npm publish \"$tarball\" --access public --provenance", publish_step["run"])
         self.assertLess(text.index('for file in "${platform_tarballs[@]}"'), text.index('publish "${roots[0]}"'))
         github = release["jobs"]["github-release"]
-        self.assertEqual(github["if"], "inputs.github && needs.validate.outputs.is_prerelease != 'true'")
+        self.assertEqual(
+            github["needs"],
+            ["validate", "provenance", "publish-crates", "publish-pypi", "publish-npm"],
+        )
+        self.assertEqual(
+            github["if"],
+            "always() && !cancelled() && inputs.github && needs.validate.outputs.is_prerelease != 'true' "
+            "&& needs.validate.result == 'success' && needs.provenance.result == 'success' "
+            "&& (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped') "
+            "&& (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped') "
+            "&& (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped')",
+        )
         self.assertEqual(github["permissions"]["contents"], "write")
         self.assertNotIn("environment", github)
         self.assertTrue(str(github["steps"][0]["uses"]).startswith("actions/checkout@"))
-        self.assertEqual(github["steps"][0]["with"]["ref"], "${{ inputs.tag }}")
+        self.assertEqual(github["steps"][0]["with"]["ref"], "${{ inputs.distribution_ref || inputs.tag }}")
         release_step = next(step for step in github["steps"] if str(step.get("uses", "")).startswith("softprops/action-gh-release@"))
         self.assertEqual(release_step["with"]["tag_name"], "${{ inputs.tag }}")
         self.assertEqual(release_step["with"]["target_commitish"], "${{ needs.validate.outputs.source_sha }}")

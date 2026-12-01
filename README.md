@@ -40,7 +40,7 @@ A purpose-neutral, language-agnostic code-graph extraction library. It turns sou
 <p>
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0">
   <img src="https://img.shields.io/badge/edition-2024-purple" alt="Edition 2024">
-  <img src="https://img.shields.io/badge/status-pre--0.1-yellow" alt="Status: pre-0.1">
+  <img src="https://img.shields.io/badge/status-0.1-green" alt="Status: 0.1">
 </p>
 
 </div>
@@ -91,6 +91,8 @@ Choose the surface that owns the work you need:
 | Python binding                          | [`code2graph-rs`](https://pypi.org/project/code2graph-rs/)                       | `pip install code2graph-rs`          |
 | Node / Bun binding                      | [`@nodedb-lab/code2graph`](https://www.npmjs.com/package/@nodedb-lab/code2graph) | `npm install @nodedb-lab/code2graph` |
 
+All Rust crates require Rust `1.95+`.
+
 `code2graph-query` is optional and storage-free: it builds an owned in-memory index over a resolved graph, leaving persistence to its caller. A `CodeGraph` contains the extracted symbol definitions plus resolved edges; each edge records its source and target IDs, relationship role, confidence, provenance, and reference occurrence.
 
 ```rust
@@ -111,7 +113,7 @@ c2g callers helper
 c2g impact helper --depth 3
 ```
 
-By default the CLI rejects an incomplete index. `--allow-partial` explicitly permits publishing and querying a partial source set. Inspect the reported omissions before relying on its results. Each reported omission list is capped at 256 entries. Project metadata retains the full count in `omittedFiles` and full reason totals in `omissionReasons`. Index results use `omitted_files` and `omission_reasons`. Status inventory retains the full count in `inventory.omitted_files`. The `omissionsTruncated` project flag and `omissions_truncated` index flag identify capped lists.
+By default, the CLI rejects an incomplete index. `--allow-partial` permits publishing and querying a partial source set. Inspect reported omissions before relying on partial results. Each reported omission list caps at 256 entries. Project metadata and index results retain full totals in `omitted_files` and `omission_reasons`, and mark capped lists with `omissions_truncated`. Status inventory retains full totals in `inventory.omitted_files` and `inventory.omission_reasons`.
 
 Without `--root`, the selected project is the working directory. A working directory
 that is a home directory or the filesystem root is refused: walking one costs minutes
@@ -226,7 +228,7 @@ Resolution is **pluggable behind the `Resolver` trait** — the tier seam. Every
 | **B** | `ScopeGraphResolver`  | `Scoped` / `Exact` | Scope-aware: resolves through lexical scopes, imports, and qualified paths. It emits only syntactically supported resolutions and marks the resulting confidence; it is not type-checking.                                                                         |
 | —     | `FfiBridgeResolver`   | —                  | Links cross-language boundaries (e.g. a `#[no_mangle]` Rust fn called from C, a PyO3 `#[pyfunction]` from Python, a `#[wasm_bindgen]`/`#[napi]` fn from JS/TS, a Java `native` method) by ABI name — even when the exported name differs from the definition name. |
 
-Both tiers emit the same shape, so a consumer reads the output identically and chooses the tier by the confidence it needs. The scope-aware tier is implemented for a growing subset of languages; others fall back to the recall-first baseline. Identity rendering and the graph schema may still evolve before `0.1`.
+Both tiers emit the same shape, so consumers read the output identically and choose the tier by required confidence. All 23 languages emit scopes and bindings for `ScopeGraphResolver`. Version `0.1` freezes the neutral fact and graph schema and the lossless `SymbolId` v1 wire format for the `0.1.x` line.
 
 ## Measuring resolution quality
 
@@ -241,7 +243,7 @@ Ground truth comes from hand-authored golden fixtures **and** from external **SC
 
 ## Status
 
-🚧 **Early, pre-`0.1`.** Extraction and the resolver tiers work end-to-end across the language set above. SCIP-aligned identity (`SymbolId` renders to a stable SCIP string, so cross-file matching is string equality) and the neutral fact schema are in place; both may still evolve before `0.1`.
+**`0.1.0` released.** Extraction and resolution run end-to-end across all 23 supported languages. Version `0.1` freezes the neutral fact and graph schema (`FileFacts`, `CodeGraph`) and the lossless `SymbolId` v1 wire format for the `0.1.x` line. See [CHANGELOG.md](CHANGELOG.md) for release details.
 
 ## Used by
 

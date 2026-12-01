@@ -26,9 +26,6 @@ pub enum CacheCompleteness {
     Partial,
 }
 
-/// Backwards-compatible name for [`CacheCompleteness`].
-pub type CandidateCompleteness = CacheCompleteness;
-
 /// A canonical omission included in a partial candidate identity.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CacheOmission {

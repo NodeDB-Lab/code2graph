@@ -29,8 +29,8 @@ use crate::symbol::Descriptor;
 use super::{
     ExtractCtx, Extractor, MIN_REF_LEN, attach_reference_scopes, child_text,
     collect_call_references, definition_bindings, field_text, import_bindings, innermost_scope,
-    make_symbol, node_span, node_text, one_line_signature, push_binding, push_ref, push_scope,
-    push_type_ref, push_typed_binding, simple_type_name,
+    make_symbol, node_span, node_text, one_line_signature, push_binding, push_import_ref, push_ref,
+    push_scope, push_type_ref, push_typed_binding, simple_type_name,
 };
 
 /// Tree-sitter query capturing call-callee identifiers.
@@ -86,15 +86,12 @@ impl Extractor for GoExtractor {
         let defs = collect_symbols(&root, &ctx, &namespaces, is_pkg_main);
         let def_bindings = definition_bindings(&defs);
         let mut symbols = defs;
-        symbols.push(super::module_symbol(
-            Language::Go,
-            &namespaces,
-            file,
-            source.len(),
-        ));
+        let mod_sym = super::module_symbol(Language::Go, &namespaces, file, source.len());
+        let module_id = mod_sym.id.to_scip_string();
+        symbols.push(mod_sym);
         let mut references =
             collect_call_references(&root, &ts_language, CALL_QUERY, Language::Go, bytes, file)?;
-        collect_imports(&root, bytes, file, &mut references);
+        collect_imports(&root, bytes, file, &mut references, &module_id);
         collect_type_references(&root, bytes, file, &mut references);
         collect_read_references(&root, bytes, file, &mut references);
         collect_write_references(&root, bytes, file, &mut references);
@@ -410,23 +407,47 @@ fn collect_symbols(
 /// - `import_declaration` → `import_spec` (single) **or** `import_spec_list`
 ///   (parenthesised group) → contains `import_spec` children.
 /// - `import_spec` has field `path` (`interpreted_string_literal` or
-///   `raw_string_literal`). The optional field `name` (alias / `_` / `.`) is
-///   intentionally ignored; the package's canonical leaf name is what we emit.
-fn collect_imports(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Reference>) {
+///   `raw_string_literal`), populated as `from_path` after unquoting.
+/// - When `name` is a `package_identifier` alias (e.g. `import m "pkg/sub"`),
+///   the alias `m` is emitted as `name` and the unaliased leaf `sub` is
+///   recorded in `imported_name`. Blank (`_`) and dot (`.`) specifiers emit
+///   the canonical package leaf.
+fn collect_imports(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+    module_id: &str,
+) {
     if node.kind() == "import_spec" {
         if let Some(path_node) = node.child_by_field_name("path") {
             let raw = node_text(&path_node, bytes);
             // Strip surrounding quote characters (double-quote or backtick).
             let dequoted = raw.trim_matches('"').trim_matches('`');
             let leaf = simple_type_name(dequoted, "/");
-            push_ref(out, leaf, &path_node, file, RefRole::Import);
+            let alias_node = node
+                .child_by_field_name("name")
+                .filter(|n| n.kind() == "package_identifier");
+            if let Some(alias) = alias_node {
+                let alias_name = node_text(&alias, bytes);
+                let first = out.len();
+                push_import_ref(out, alias_name, &alias, file, module_id, dequoted);
+                if let Some(reference) = out.get_mut(first)
+                    && !leaf.is_empty()
+                    && leaf != alias_name
+                {
+                    reference.imported_name = Some(leaf.to_owned());
+                }
+            } else {
+                push_import_ref(out, leaf, &path_node, file, module_id, dequoted);
+            }
         }
         // import_spec has no children we need to recurse into.
         return;
     }
 
     for child in node.children(&mut node.walk()) {
-        collect_imports(&child, bytes, file, out);
+        collect_imports(&child, bytes, file, out, module_id);
     }
 }
 
@@ -1139,26 +1160,34 @@ func main() {
     fn import_single_stdlib() {
         let src = "package main\nimport \"fmt\"\n";
         let facts = GoExtractor.extract(src, "src/main.go").unwrap();
-        let imports: Vec<&str> = facts
+        let imports: Vec<&Reference> = facts
             .references
             .iter()
             .filter(|r| r.role == RefRole::Import)
-            .map(|r| r.name.as_str())
             .collect();
-        assert_eq!(imports, vec!["fmt"]);
+        assert_eq!(imports.len(), 1);
+        assert_eq!(imports[0].name, "fmt");
+        assert_eq!(imports[0].from_path.as_deref(), Some("fmt"));
+        assert!(imports[0].source_module.is_some());
+        assert!(facts.bindings.iter().any(|b| {
+            b.kind == BindingKind::Import
+                && b.name == "fmt"
+                && b.target == crate::graph::types::BindingTarget::Import("fmt".to_owned())
+        }));
     }
 
     #[test]
     fn import_deep_path_leaf() {
         let src = "package main\nimport \"github.com/x/y/pkg\"\n";
         let facts = GoExtractor.extract(src, "src/main.go").unwrap();
-        let imports: Vec<&str> = facts
+        let imports: Vec<&Reference> = facts
             .references
             .iter()
             .filter(|r| r.role == RefRole::Import)
-            .map(|r| r.name.as_str())
             .collect();
-        assert_eq!(imports, vec!["pkg"]);
+        assert_eq!(imports.len(), 1);
+        assert_eq!(imports[0].name, "pkg");
+        assert_eq!(imports[0].from_path.as_deref(), Some("github.com/x/y/pkg"));
     }
 
     #[test]
@@ -1176,27 +1205,83 @@ func main() {
     }
 
     #[test]
-    fn import_aliased_emits_leaf_not_alias() {
-        let src = "package main\nimport f \"fmt\"\n";
+    fn import_aliased_sets_alias_imported_name_and_from_path() {
+        let src = "package main\nimport f \"fmt\"\nimport m \"github.com/org/pkg/sub\"\n";
         let facts = GoExtractor.extract(src, "src/main.go").unwrap();
-        let imports: Vec<&str> = facts
+        let f_ref = facts
             .references
             .iter()
-            .filter(|r| r.role == RefRole::Import)
-            .map(|r| r.name.as_str())
-            .collect();
-        // The package leaf "fmt" must be emitted; the alias "f" must not appear
-        // as an Import reference.
-        assert_eq!(imports, vec!["fmt"]);
-        let aliases: Vec<&str> = facts
+            .find(|r| r.role == RefRole::Import && r.name == "f")
+            .expect("expected Import ref for alias 'f'");
+        assert_eq!(f_ref.imported_name.as_deref(), Some("fmt"));
+        assert_eq!(f_ref.from_path.as_deref(), Some("fmt"));
+
+        let m_ref = facts
             .references
             .iter()
-            .filter(|r| r.role == RefRole::Import && r.name == "f")
-            .map(|r| r.name.as_str())
+            .find(|r| r.role == RefRole::Import && r.name == "m")
+            .expect("expected Import ref for alias 'm'");
+        assert_eq!(m_ref.imported_name.as_deref(), Some("sub"));
+        assert_eq!(m_ref.from_path.as_deref(), Some("github.com/org/pkg/sub"));
+        assert!(facts.bindings.iter().any(|b| {
+            b.kind == BindingKind::Import
+                && b.name == "m"
+                && b.target
+                    == crate::graph::types::BindingTarget::Import(
+                        "github.com/org/pkg/sub".to_owned(),
+                    )
+        }));
+    }
+
+    #[test]
+    fn import_resolves_in_scope_graph_and_external_resolvers() {
+        use crate::graph::types::{Confidence, Provenance};
+        use crate::resolve::{ExternalResolver, Resolver, ScopeGraphResolver};
+
+        let sub = GoExtractor
+            .extract("package sub\nfunc Helper() {}\n", "pkg/sub/sub.go")
+            .unwrap();
+        let main = GoExtractor
+            .extract(
+                "package main\nimport \"pkg/sub\"\nfunc Run() {\n\tsub.Helper()\n}\n",
+                "main.go",
+            )
+            .unwrap();
+
+        let sg = ScopeGraphResolver.resolve(&[sub, main]).unwrap();
+        let helper_calls: Vec<_> = sg
+            .edges
+            .iter()
+            .filter(|e| {
+                e.role == RefRole::Call
+                    && e.from.to_scip_string().ends_with("main/Run().")
+                    && e.to.to_scip_string().ends_with("pkg/sub/Helper().")
+            })
             .collect();
+        assert_eq!(helper_calls.len(), 1);
+        assert_eq!(helper_calls[0].confidence, Confidence::Exact);
+        assert_eq!(helper_calls[0].provenance, Provenance::ScopeGraph);
+
+        let ext_main = GoExtractor
+            .extract(
+                "package main\nimport \"github.com/org/pkg/sub\"\nfunc Run() {\n\tsub()\n}\n",
+                "main.go",
+            )
+            .unwrap();
+        let ext = ExternalResolver.resolve(&[ext_main]).unwrap();
+        let ext_calls: Vec<_> = ext
+            .edges
+            .iter()
+            .filter(|e| e.role == RefRole::Call && e.provenance == Provenance::External)
+            .collect();
+        assert_eq!(ext_calls.len(), 1);
         assert!(
-            aliases.is_empty(),
-            "alias 'f' should not appear as an Import ref"
+            ext_calls[0]
+                .to
+                .to_scip_string()
+                .ends_with("github/com/org/pkg/sub/sub."),
+            "expected external target ending with github/com/org/pkg/sub/sub., got {}",
+            ext_calls[0].to.to_scip_string()
         );
     }
 

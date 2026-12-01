@@ -27,8 +27,9 @@ use crate::symbol::Descriptor;
 
 use super::{
     ExtractCtx, Extractor, MIN_REF_LEN, attach_reference_scopes, collect_call_references,
-    definition_bindings, field_text, innermost_scope, is_static, make_symbol, node_span, node_text,
-    one_line_signature, push_binding, push_ref, push_scope, push_type_ref,
+    definition_bindings, field_text, import_bindings, innermost_scope, is_static, make_symbol,
+    node_span, node_text, one_line_signature, push_binding, push_import_ref, push_ref, push_scope,
+    push_type_ref,
 };
 
 // NOTE: SymbolKind has no Union or Macro variants; unions map to Struct,
@@ -72,14 +73,12 @@ impl Extractor for CExtractor {
         let def_bindings = definition_bindings(&defs);
         let ffi_exports = jni_exports(&defs);
         let mut symbols = defs;
-        symbols.push(super::module_symbol(
-            Language::C,
-            &namespaces,
-            file,
-            source.len(),
-        ));
+        let mod_sym = super::module_symbol(Language::C, &namespaces, file, source.len());
+        let module_id = mod_sym.id.to_scip_string();
+        symbols.push(mod_sym);
         let mut references =
             collect_call_references(&root, &ts_language, CALL_QUERY, Language::C, bytes, file)?;
+        collect_includes(&root, bytes, file, &mut references, &module_id);
         collect_type_references(&root, bytes, file, &mut references);
         collect_read_references(&root, bytes, file, &mut references);
         collect_write_references(&root, bytes, file, &mut references);
@@ -88,6 +87,7 @@ impl Extractor for CExtractor {
         attach_reference_scopes(&mut references, &scopes);
         let mut bindings = collect_bindings(&root, bytes, &scopes);
         bindings.extend(def_bindings);
+        bindings.extend(import_bindings(&references, &scopes));
 
         Ok(FileFacts {
             file: file.to_owned(),
@@ -557,6 +557,45 @@ fn collect_params(params: &Node, bytes: &[u8], scopes: &[Scope], out: &mut Vec<B
         let intro = decl.start_byte();
         // Parameters are always inside a function — no scope-0 guard needed.
         push_binding(out, name, intro, BindingKind::Param, scopes);
+    }
+}
+
+// ── #include extraction ──────────────────────────────────────────────────────
+
+/// Recursively walk `node` and emit [`RefRole::Import`] references for
+/// `preproc_include` directives (`#include "foo.h"`, `#include <stdio.h>`).
+fn collect_includes(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+    module_id: &str,
+) {
+    if node.kind() == "preproc_include" {
+        if let Some(path_node) = node.child_by_field_name("path") {
+            let raw = node_text(&path_node, bytes).trim();
+            let from_path = match path_node.kind() {
+                "string_literal" => raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')),
+                "system_lib_string" => raw.strip_prefix('<').and_then(|s| s.strip_suffix('>')),
+                _ => None,
+            };
+            if let Some(from_path) = from_path.map(str::trim).filter(|p| !p.is_empty()) {
+                let file_name = from_path.rsplit(['/', '\\']).next().unwrap_or(from_path);
+                let stem = file_name
+                    .rsplit_once('.')
+                    .map_or(file_name, |(s, _)| if s.is_empty() { file_name } else { s });
+                if !stem.is_empty() {
+                    push_import_ref(out, stem, &path_node, file, module_id, from_path);
+                    if let Some(r) = out.last_mut() {
+                        r.imported_name = Some(stem.to_owned());
+                    }
+                }
+            }
+        }
+        return;
+    }
+    for child in node.children(&mut node.walk()) {
+        collect_includes(&child, bytes, file, out, module_id);
     }
 }
 
@@ -1399,6 +1438,63 @@ int main(void) {
         assert!(
             type_refs.is_empty(),
             "primitive 'int' must NOT produce a TypeRef; got: {type_refs:?}"
+        );
+    }
+
+    #[test]
+    fn extracts_preproc_includes_as_import_refs_and_bindings() {
+        let src = r#"
+#include "foo.h"
+#include "dir/bar.h"
+#include <stdio.h>
+"#;
+        let file = "src/main.c";
+        let facts = CExtractor.extract(src, file).unwrap();
+        crate::validate_file_facts_with_context(
+            &facts,
+            crate::FileFactsValidationContext {
+                expected_file: file,
+                expected_language: Language::C,
+                source_len: src.len(),
+            },
+        )
+        .unwrap();
+
+        let imports: Vec<_> = facts
+            .references
+            .iter()
+            .filter(|r| r.role == RefRole::Import)
+            .collect();
+        assert_eq!(imports.len(), 3, "expected 3 Import refs, got {imports:?}");
+
+        let by_path = |fp: &str| {
+            imports
+                .iter()
+                .find(|r| r.from_path.as_deref() == Some(fp))
+                .copied()
+        };
+        let foo = by_path("foo.h").expect("import for foo.h");
+        assert_eq!(foo.name, "foo");
+        assert_eq!(foo.imported_name.as_deref(), Some("foo"));
+        assert!(foo.source_module.is_some());
+
+        let bar = by_path("dir/bar.h").expect("import for dir/bar.h");
+        assert_eq!(bar.name, "bar");
+        assert_eq!(bar.imported_name.as_deref(), Some("bar"));
+
+        let stdio = by_path("stdio.h").expect("import for stdio.h");
+        assert_eq!(stdio.name, "stdio");
+        assert_eq!(stdio.imported_name.as_deref(), Some("stdio"));
+
+        let import_bindings: Vec<_> = facts
+            .bindings
+            .iter()
+            .filter(|b| b.kind == BindingKind::Import)
+            .collect();
+        assert_eq!(
+            import_bindings.len(),
+            3,
+            "expected 3 Import bindings, got {import_bindings:?}"
         );
     }
 }

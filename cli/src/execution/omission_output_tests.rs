@@ -123,7 +123,8 @@ fn index_and_cached_status_count_reasons_outside_capped_entries() {
     let mut index_json = serde_json::to_value(&index).expect("index JSON");
     let mut project_json = serde_json::to_value(&status.project).expect("project JSON");
     assert_eq!(index_json["omission_reasons"], expected_json);
-    assert_eq!(project_json["omissionReasons"], expected_json);
+    assert_eq!(project_json["omission_reasons"], expected_json);
+    assert_eq!(status.inventory.omission_reasons.len(), 3);
     index_json
         .as_object_mut()
         .expect("index object")
@@ -131,7 +132,7 @@ fn index_and_cached_status_count_reasons_outside_capped_entries() {
     project_json
         .as_object_mut()
         .expect("project object")
-        .remove("omissionReasons");
+        .remove("omission_reasons");
     assert!(
         serde_json::from_value::<IndexOutput>(index_json)
             .expect("older index contract")

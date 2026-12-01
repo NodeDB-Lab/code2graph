@@ -4,7 +4,12 @@
 
 mod api;
 mod convert;
+mod incremental;
 mod query;
 
-pub use api::{QueryBindingRuleInput, build_graph, extract, extract_with_bindings, language_of};
+pub use api::{
+    QueryBindingRuleInput, SourceFileInput, build_graph, extract, extract_files,
+    extract_with_bindings, language_of,
+};
+pub use incremental::IncrementalGraph;
 pub use query::GraphIndex;

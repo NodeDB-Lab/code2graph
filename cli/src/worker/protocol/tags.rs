@@ -33,6 +33,7 @@ pub const fn language_to_tag(language: Language) -> u16 {
         Language::Luau => 20,
         Language::Pascal => 21,
         Language::Svelte => 22,
+        _ => panic!("unhandled Language variant"),
     }
 }
 
@@ -88,6 +89,7 @@ pub(super) const fn symbol_kind_tag(value: SymbolKind) -> u8 {
         SymbolKind::Other => 16,
         SymbolKind::Field => 17,
         SymbolKind::Variant => 18,
+        _ => 16,
     }
 }
 pub(super) const fn visibility_tag(value: Visibility) -> u8 {
@@ -97,6 +99,7 @@ pub(super) const fn visibility_tag(value: Visibility) -> u8 {
         Visibility::Protected => 2,
         Visibility::Private => 3,
         Visibility::Unknown => 4,
+        _ => 4,
     }
 }
 pub(super) const fn ref_role_tag(value: RefRole) -> u8 {
@@ -108,6 +111,7 @@ pub(super) const fn ref_role_tag(value: RefRole) -> u8 {
         RefRole::TypeRef => 4,
         RefRole::Read => 5,
         RefRole::Write => 6,
+        _ => panic!("unhandled RefRole variant"),
     }
 }
 pub(super) const fn type_ref_context_tag(value: TypeRefContext) -> u8 {
@@ -118,6 +122,7 @@ pub(super) const fn type_ref_context_tag(value: TypeRefContext) -> u8 {
         TypeRefContext::GenericArg => 3,
         TypeRefContext::Attribute => 4,
         TypeRefContext::Other => 5,
+        _ => 5,
     }
 }
 pub(super) const fn scope_kind_tag(value: ScopeKind) -> u8 {
@@ -127,6 +132,7 @@ pub(super) const fn scope_kind_tag(value: ScopeKind) -> u8 {
         ScopeKind::Block => 2,
         ScopeKind::Type => 3,
         ScopeKind::Other => 4,
+        _ => 4,
     }
 }
 pub(super) const fn binding_kind_tag(value: BindingKind) -> u8 {
@@ -135,6 +141,7 @@ pub(super) const fn binding_kind_tag(value: BindingKind) -> u8 {
         BindingKind::Param => 1,
         BindingKind::Import => 2,
         BindingKind::Definition => 3,
+        _ => panic!("unhandled BindingKind variant"),
     }
 }
 pub(super) const fn ffi_abi_tag(value: FfiAbi) -> u8 {
@@ -144,5 +151,6 @@ pub(super) const fn ffi_abi_tag(value: FfiAbi) -> u8 {
         FfiAbi::Wasm => 2,
         FfiAbi::NodeApi => 3,
         FfiAbi::Jni => 4,
+        _ => panic!("unhandled FfiAbi variant"),
     }
 }

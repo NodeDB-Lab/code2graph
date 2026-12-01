@@ -619,7 +619,6 @@ mod tests {
             OutputStatus::Partial,
             IndexOutput {
                 candidate: "candidate".into(),
-                snapshot: "snapshot".into(),
                 tier: ResolverTier::Scope,
                 completeness: CacheCompletenessOutput::Partial,
                 inventory_file_count: 3,
@@ -658,7 +657,6 @@ mod tests {
             OutputStatus::Ok,
             IndexOutput {
                 candidate: "candidate".into(),
-                snapshot: "snapshot".into(),
                 tier: ResolverTier::Scope,
                 completeness: CacheCompletenessOutput::Complete,
                 inventory_file_count: 1,

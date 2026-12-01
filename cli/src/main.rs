@@ -58,15 +58,19 @@ fn finish_success(json: bool, output: CommandOutput) -> ProcessExitCode {
             CommandOutput::ModuleDeps(envelope) => serde_json::to_string(envelope),
             CommandOutput::Cache(report) => serde_json::to_string(report),
             CommandOutput::LoadedGraph(_) => {
-                eprintln!("graph loading is not a command output");
-                return ProcessExitCode::from(ExitCode::Operational.as_i32() as u8);
+                return finish(
+                    true,
+                    CliError::Fatal("graph loading is not a command output".into()),
+                );
             }
         };
         match serialized {
             Ok(value) => println!("{value}"),
             Err(error) => {
-                eprintln!("failed to serialize output envelope: {error}");
-                return ProcessExitCode::from(ExitCode::Operational.as_i32() as u8);
+                return finish(
+                    true,
+                    CliError::Fatal(format!("failed to serialize output envelope: {error}")),
+                );
             }
         }
     } else {
@@ -84,8 +88,9 @@ fn finish(json: bool, error: CliError) -> ProcessExitCode {
                 eprintln!("failed to serialize error envelope: {serialization_error}")
             }
         }
+    } else {
+        eprintln!("error: {error}");
     }
-    eprintln!("error: {error}");
     ProcessExitCode::from(error.exit_code().as_i32() as u8)
 }
 

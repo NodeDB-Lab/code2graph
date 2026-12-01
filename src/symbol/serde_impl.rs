@@ -104,12 +104,15 @@ mod tests {
     }
 
     #[test]
-    fn version_is_required_and_unknown_wire_fields_are_rejected() {
-        for json in [
-            r#"{"scip":"local x","file":"src/a.rs"}"#,
-            r#"{"version":1,"scip":"local x","file":"src/a.rs","extra":0}"#,
-        ] {
-            assert!(serde_json::from_str::<SymbolId>(json).is_err(), "{json}");
-        }
+    fn version_is_required_and_unknown_wire_fields_are_ignored() {
+        let missing_version = r#"{"scip":"local x","file":"src/a.rs"}"#;
+        assert!(
+            serde_json::from_str::<SymbolId>(missing_version).is_err(),
+            "{missing_version}"
+        );
+
+        let with_unknown = r#"{"version":1,"scip":"local x","file":"src/a.rs","extra":0}"#;
+        let restored: SymbolId = serde_json::from_str(with_unknown).expect("ignore unknown fields");
+        assert_eq!(restored, SymbolId::local("src/a.rs", "x"));
     }
 }

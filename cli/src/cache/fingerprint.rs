@@ -9,7 +9,7 @@ use code2graph::{
     CODE_GRAPH_SCHEMA_VERSION, FILE_FACTS_SCHEMA_VERSION, Language, LanguageAvailability,
 };
 
-use super::types::{CacheOmission, CandidateCompleteness};
+use super::types::{CacheCompleteness, CacheOmission};
 
 /// Manual cache compatibility epoch for unreleased (`0.0.0`) workspace builds.
 /// Bump this when cache-affecting behavior changes without a crate version change.
@@ -196,7 +196,7 @@ impl CandidateId {
     pub fn new(
         compatibility: CompatibilityFingerprint,
         input: ProjectInputDigest,
-        completeness: CandidateCompleteness,
+        completeness: CacheCompleteness,
         omissions: &[CacheOmission],
     ) -> Self {
         let mut rows: Vec<Vec<u8>> = omissions
@@ -211,8 +211,8 @@ impl CandidateId {
             .collect();
         rows.sort();
         let state = match completeness {
-            CandidateCompleteness::Complete => b"complete".to_vec(),
-            CandidateCompleteness::Partial => b"partial".to_vec(),
+            CacheCompleteness::Complete => b"complete".to_vec(),
+            CacheCompleteness::Partial => b"partial".to_vec(),
         };
         let mut parts = vec![compatibility.0.to_vec(), input.0.to_vec(), state];
         parts.extend(rows);
@@ -304,12 +304,12 @@ mod tests {
             LanguageFeatureFingerprint::current(),
             PackageFingerprint::from_normalized(["test"]),
         );
-        let complete = CandidateId::new(compatibility, input, CandidateCompleteness::Complete, &[]);
-        let partial = CandidateId::new(compatibility, input, CandidateCompleteness::Partial, &[]);
+        let complete = CandidateId::new(compatibility, input, CacheCompleteness::Complete, &[]);
+        let partial = CandidateId::new(compatibility, input, CacheCompleteness::Partial, &[]);
         let omitted = CandidateId::new(
             compatibility,
             input,
-            CandidateCompleteness::Partial,
+            CacheCompleteness::Partial,
             &[CacheOmission {
                 path: "a".into(),
                 reason: "too-large".into(),
@@ -322,7 +322,7 @@ mod tests {
         let first = CandidateId::new(
             compatibility,
             input,
-            CandidateCompleteness::Partial,
+            CacheCompleteness::Partial,
             &[
                 CacheOmission {
                     path: "a".into(),
@@ -339,7 +339,7 @@ mod tests {
         let reordered = CandidateId::new(
             compatibility,
             input,
-            CandidateCompleteness::Partial,
+            CacheCompleteness::Partial,
             &[
                 CacheOmission {
                     path: "ab".into(),
@@ -356,7 +356,7 @@ mod tests {
         let ambiguous_without_prefixes = CandidateId::new(
             compatibility,
             input,
-            CandidateCompleteness::Partial,
+            CacheCompleteness::Partial,
             &[CacheOmission {
                 path: "abc".into(),
                 reason: "".into(),
@@ -372,12 +372,7 @@ mod tests {
         );
         assert_ne!(
             complete,
-            CandidateId::new(
-                other_compatibility,
-                input,
-                CandidateCompleteness::Complete,
-                &[],
-            )
+            CandidateId::new(other_compatibility, input, CacheCompleteness::Complete, &[],)
         );
     }
 

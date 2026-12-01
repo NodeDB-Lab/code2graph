@@ -18,9 +18,10 @@ export interface LocalSymbolId {
 
 /** Never use a bare SCIP string as a lookup or traversal ID. */
 export type SymbolId = GlobalSymbolId | LocalSymbolId
+export type Tier = 'name' | 'scope' | 'dense'
 export type Confidence = 'Heuristic' | 'NameOnly' | 'Scoped' | 'Exact'
 export type RefRole = 'Call' | 'IsImplementation' | 'Import' | 'ModuleRef' | 'TypeRef' | 'Read' | 'Write'
-export type Provenance = 'SymbolTable' | 'ScopeGraph' | 'FfiBridge' | 'Conformance' | 'NormalizedName' | 'External'
+export type Provenance = 'SymbolTable' | 'ScopeGraph' | 'FfiBridge' | 'Conformance' | 'LocalType' | 'NormalizedName' | 'External' | 'CrossArtifact'
 
 export interface Occurrence {
   file: string
@@ -98,9 +99,36 @@ export declare class GraphIndex {
   impact(id: SymbolId, maxDepth: number, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): ImpactResult
 }
 
+export interface QueryBindingRuleInput {
+  lang: string
+  construct: string
+  sqlArg: number
+}
+
+export interface SourceFileInput {
+  path: string
+  source: string
+}
+
+/** An owned incremental cross-file graph store that updates one file at a time. */
+export declare class IncrementalGraph {
+  /** Construct an empty incremental graph store. */
+  constructor()
+  /** Validate and upsert extracted facts for one file. */
+  upsert(facts: FileFacts): void
+  /** Remove a file and its symbols/edges from the store. */
+  remove(path: string): void
+  /** Resolve and return the current `CodeGraph`. */
+  resolve(): CodeGraph
+}
+
 /** Resolve extracted facts into a code graph. */
-export declare function buildGraph(files: FileFacts[], tier?: 'name' | 'scope' | null): CodeGraph
+export declare function buildGraph(files: FileFacts[], tier?: Tier | null, ffi?: boolean | null): CodeGraph
 /** Extract symbols and references from a single source file. */
 export declare function extract(file: string, source: string): FileFacts
+/** Extract facts and cross-artifact code-to-SQL references from a single source file. */
+export declare function extractWithBindings(file: string, source: string, customRules?: QueryBindingRuleInput[] | null, includeDefaults?: boolean | null): FileFacts
+/** Extract facts and cross-artifact references from multiple source files in input order. */
+export declare function extractFiles(files: SourceFileInput[], rules?: QueryBindingRuleInput[] | null, includeDefaults?: boolean | null): FileFacts[]
 /** Return the canonical language tag for a file path, or `null` if unrecognized. */
 export declare function languageOf(path: string): string | null

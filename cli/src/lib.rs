@@ -2,21 +2,21 @@
 
 //! Public contracts and argument parsing for the `code2graph` CLI.
 
-pub mod args;
+pub(crate) mod args;
 pub mod cache;
 mod commands;
-pub mod config;
-pub mod deadline;
-pub mod error;
-pub mod execution;
-pub mod exit;
-pub mod inventory;
-pub mod package_assignment;
-pub mod project;
-pub mod refresh;
-pub mod request;
-pub mod result;
-pub mod selector;
+pub(crate) mod config;
+pub(crate) mod deadline;
+pub(crate) mod error;
+pub(crate) mod execution;
+pub(crate) mod exit;
+pub(crate) mod inventory;
+pub(crate) mod package_assignment;
+pub(crate) mod project;
+pub(crate) mod refresh;
+pub(crate) mod request;
+pub(crate) mod result;
+pub(crate) mod selector;
 pub mod worker;
 
 pub use args::{ParseOutcome, parse_from};

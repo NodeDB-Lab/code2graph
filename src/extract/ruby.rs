@@ -33,8 +33,9 @@ use crate::symbol::Descriptor;
 
 use super::{
     ExtractCtx, Extractor, MIN_REF_LEN, attach_reference_scopes, collect_call_references,
-    definition_bindings, field_text, innermost_scope, make_symbol, mark_self_receiver_calls,
-    node_span, node_text, one_line_signature, push_binding, push_ref, push_scope,
+    definition_bindings, field_text, import_bindings, innermost_scope, make_symbol,
+    mark_self_receiver_calls, node_span, node_text, one_line_signature, push_binding,
+    push_import_ref, push_ref, push_scope,
 };
 
 /// Tree-sitter query capturing explicit call-callee identifiers.
@@ -107,15 +108,17 @@ impl Extractor for RubyExtractor {
         walk(&root, &namespaces, &ctx, &mut defs);
         let def_bindings = definition_bindings(&defs);
         let mut symbols = defs;
-        symbols.push(super::module_symbol(
-            Language::Ruby,
-            &ns_strings,
-            file,
-            source.len(),
-        ));
+        let mod_sym = super::module_symbol(Language::Ruby, &ns_strings, file, source.len());
+        let module_id = mod_sym.id.to_scip_string();
+        symbols.push(mod_sym);
 
         let mut references =
             collect_call_references(&root, &ts_language, CALL_QUERY, Language::Ruby, bytes, file)?;
+        references.retain(|r| {
+            !(r.role == RefRole::Call
+                && r.qualifier.is_none()
+                && matches!(r.name.as_str(), "require" | "require_relative"))
+        });
         mark_self_receiver_calls(
             &root,
             &ts_language,
@@ -125,6 +128,7 @@ impl Extractor for RubyExtractor {
             &mut references,
             None,
         )?;
+        collect_require_imports(&root, bytes, file, &mut references, &module_id);
         collect_inheritance(&root, bytes, file, &mut references);
         collect_read_references(&root, bytes, file, &mut references);
         collect_write_references(&root, bytes, file, &mut references);
@@ -133,6 +137,7 @@ impl Extractor for RubyExtractor {
         attach_reference_scopes(&mut references, &scopes);
         let mut bindings = collect_bindings(&root, bytes, &scopes);
         bindings.extend(def_bindings);
+        bindings.extend(import_bindings(&references, &scopes));
 
         Ok(FileFacts {
             file: file.to_owned(),
@@ -271,6 +276,67 @@ fn collect_inheritance(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Refe
     for child in node.children(&mut node.walk()) {
         collect_inheritance(&child, bytes, file, out);
     }
+}
+
+// ── require / require_relative imports ───────────────────────────────────────
+
+/// Recursively walk `node` and emit [`RefRole::Import`] references for
+/// `require "..."` and `require_relative "..."` calls (single- or double-quoted).
+fn collect_require_imports(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+    module_id: &str,
+) {
+    if node.kind() == "call"
+        && node.child_by_field_name("receiver").is_none()
+        && let Some(method_node) = node.child_by_field_name("method")
+        && method_node.kind() == "identifier"
+        && matches!(
+            node_text(&method_node, bytes),
+            "require" | "require_relative"
+        )
+        && let Some(args) = node.child_by_field_name("arguments")
+        && let Some(from_path) = extract_string_arg(&args, bytes)
+    {
+        let last = from_path.rsplit('/').next().unwrap_or(&from_path);
+        let stem = last.strip_suffix(".rb").unwrap_or(last);
+        if !stem.is_empty() {
+            push_import_ref(out, stem, &method_node, file, module_id, &from_path);
+            if let Some(r) = out.last_mut() {
+                r.imported_name = Some(stem.to_owned());
+            }
+        }
+        return;
+    }
+    for child in node.children(&mut node.walk()) {
+        collect_require_imports(&child, bytes, file, out, module_id);
+    }
+}
+
+/// Extract the first plain string-literal argument from a Ruby `argument_list`.
+/// Returns `None` if the first argument is not a `string` or contains interpolation.
+fn extract_string_arg(args: &Node, bytes: &[u8]) -> Option<String> {
+    let first = args.named_children(&mut args.walk()).next()?;
+    if first.kind() != "string" {
+        return None;
+    }
+    let mut content = None;
+    for child in first.children(&mut first.walk()) {
+        match child.kind() {
+            "interpolation" => return None,
+            "string_content" => {
+                content = Some(node_text(&child, bytes).to_owned());
+            }
+            _ => {}
+        }
+    }
+    content.filter(|s| !s.is_empty()).or_else(|| {
+        let raw = node_text(&first, bytes);
+        let trimmed = raw.trim_matches('"').trim_matches('\'');
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
 }
 
 // ── Edge richness: Read / Write ──────────────────────────────────────────────
@@ -1129,5 +1195,91 @@ end
             val_rw.is_empty(),
             "instance variable '@val' must NOT produce a Read/Write identifier ref; got: {val_rw:?}"
         );
+    }
+
+    #[test]
+    fn extracts_require_and_require_relative_imports() {
+        let src = r#"
+require "foo/bar"
+require 'baz/qux'
+require_relative "./helper"
+require_relative '../shared/util.rb'
+"#;
+        let file = "lib/app.rb";
+        let facts = RubyExtractor.extract(src, file).unwrap();
+        crate::validate_file_facts_with_context(
+            &facts,
+            crate::FileFactsValidationContext {
+                expected_file: file,
+                expected_language: Language::Ruby,
+                source_len: src.len(),
+            },
+        )
+        .unwrap();
+
+        let imports: Vec<_> = facts
+            .references
+            .iter()
+            .filter(|r| r.role == RefRole::Import)
+            .collect();
+        assert_eq!(imports.len(), 4, "expected 4 Import refs, got {imports:?}");
+
+        let by_path = |fp: &str| {
+            imports
+                .iter()
+                .find(|r| r.from_path.as_deref() == Some(fp))
+                .copied()
+        };
+
+        let bar = by_path("foo/bar").expect("require \"foo/bar\"");
+        assert_eq!(bar.name, "bar");
+        assert_eq!(bar.imported_name.as_deref(), Some("bar"));
+        assert!(bar.source_module.is_some());
+
+        let qux = by_path("baz/qux").expect("require 'baz/qux'");
+        assert_eq!(qux.name, "qux");
+        assert_eq!(qux.imported_name.as_deref(), Some("qux"));
+
+        let helper = by_path("./helper").expect("require_relative \"./helper\"");
+        assert_eq!(helper.name, "helper");
+        assert_eq!(helper.imported_name.as_deref(), Some("helper"));
+
+        let util = by_path("../shared/util.rb").expect("require_relative '../shared/util.rb'");
+        assert_eq!(util.name, "util");
+        assert_eq!(util.imported_name.as_deref(), Some("util"));
+
+        let import_bindings: Vec<_> = facts
+            .bindings
+            .iter()
+            .filter(|b| b.kind == BindingKind::Import)
+            .collect();
+        assert_eq!(
+            import_bindings.len(),
+            4,
+            "expected 4 Import bindings, got {import_bindings:?}"
+        );
+    }
+
+    #[test]
+    fn require_import_wires_external_resolver() {
+        use crate::graph::types::Provenance;
+        use crate::resolve::{ExternalResolver, Resolver};
+
+        let src = r#"
+require "httparty"
+
+def fetch_data
+  httparty()
+end
+"#;
+        let facts = RubyExtractor.extract(src, "lib/client.rb").unwrap();
+        let graph = ExternalResolver.resolve(&[facts]).unwrap();
+        let ext: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|e| e.provenance == Provenance::External && e.role == RefRole::Call)
+            .collect();
+        assert_eq!(ext.len(), 1, "expected 1 External Call edge, got {ext:?}");
+        assert!(ext[0].to.to_scip_string().ends_with("httparty/httparty."));
     }
 }

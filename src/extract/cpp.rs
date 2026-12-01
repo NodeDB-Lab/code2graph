@@ -27,9 +27,10 @@ use crate::symbol::Descriptor;
 
 use super::{
     ExtractCtx, Extractor, MIN_REF_LEN, attach_reference_scopes, collect_call_references,
-    definition_bindings, field_text, innermost_scope, is_static, make_symbol,
+    definition_bindings, field_text, import_bindings, innermost_scope, is_static, make_symbol,
     mark_receiver_qualifier_calls, mark_self_receiver_calls, node_span, node_text,
-    one_line_signature, push_binding, push_ref, push_scope, push_type_ref, push_typed_binding,
+    one_line_signature, push_binding, push_import_ref, push_ref, push_scope, push_type_ref,
+    push_typed_binding,
 };
 
 // NOTE: SymbolKind has no Union variant; unions map to Struct. Preprocessor
@@ -37,12 +38,19 @@ use super::{
 // or SymbolKind::Function — same convention as the C extractor.
 
 /// Tree-sitter query capturing call-callee identifiers: free calls, method
-/// calls (`obj.f()` / `obj->f()`), and qualified calls (`Ns::f()`).
+/// calls (`obj.f()` / `obj->f()`), qualified calls (`Ns::f()`), and
+/// `new` constructor allocations (`new Foo()`).
 const CALL_QUERY: &str = r#"
 [
   (call_expression function: (identifier) @callee)
   (call_expression function: (field_expression field: (field_identifier) @callee))
-  (call_expression function: (qualified_identifier name: (identifier) @callee))
+  (call_expression function: (qualified_identifier scope: (_) @qualifier name: (identifier) @callee))
+  (call_expression function: (qualified_identifier !scope name: (identifier) @callee))
+  (call_expression function: (qualified_identifier name: (qualified_identifier scope: (_) @qualifier name: (identifier) @callee)))
+  (new_expression type: (type_identifier) @callee)
+  (new_expression type: (qualified_identifier scope: (_) @qualifier name: (type_identifier) @callee))
+  (new_expression type: (template_type name: (type_identifier) @callee))
+  (new_expression type: (qualified_identifier scope: (_) @qualifier name: (template_type name: (type_identifier) @callee)))
 ]
 "#;
 
@@ -118,12 +126,9 @@ impl Extractor for CppExtractor {
         collect_defs(&root, &namespaces, &ctx, &mut defs);
         let def_bindings = definition_bindings(&defs);
         let mut symbols = defs;
-        symbols.push(super::module_symbol(
-            Language::Cpp,
-            &namespaces,
-            file,
-            source.len(),
-        ));
+        let mod_sym = super::module_symbol(Language::Cpp, &namespaces, file, source.len());
+        let module_id = mod_sym.id.to_scip_string();
+        symbols.push(mod_sym);
         let mut references =
             collect_call_references(&root, &ts_language, CALL_QUERY, Language::Cpp, bytes, file)?;
         mark_self_receiver_calls(
@@ -143,6 +148,7 @@ impl Extractor for CppExtractor {
             bytes,
             &mut references,
         )?;
+        collect_includes(&root, bytes, file, &mut references, &module_id);
         collect_inheritance(&root, bytes, file, &mut references);
         collect_read_references(&root, bytes, file, &mut references);
         collect_write_references(&root, bytes, file, &mut references);
@@ -152,6 +158,7 @@ impl Extractor for CppExtractor {
         attach_reference_scopes(&mut references, &scopes);
         let mut bindings = collect_bindings(&root, bytes, &scopes);
         bindings.extend(def_bindings);
+        bindings.extend(import_bindings(&references, &scopes));
 
         Ok(FileFacts {
             file: file.to_owned(),
@@ -1159,6 +1166,45 @@ fn collect_inheritance(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Refe
     }
 }
 
+// ── #include extraction ──────────────────────────────────────────────────────
+
+/// Recursively walk `node` and emit [`RefRole::Import`] references for
+/// `preproc_include` directives (`#include "foo.h"`, `#include <vector>`).
+fn collect_includes(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+    module_id: &str,
+) {
+    if node.kind() == "preproc_include" {
+        if let Some(path_node) = node.child_by_field_name("path") {
+            let raw = node_text(&path_node, bytes).trim();
+            let from_path = match path_node.kind() {
+                "string_literal" => raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')),
+                "system_lib_string" => raw.strip_prefix('<').and_then(|s| s.strip_suffix('>')),
+                _ => None,
+            };
+            if let Some(from_path) = from_path.map(str::trim).filter(|p| !p.is_empty()) {
+                let file_name = from_path.rsplit(['/', '\\']).next().unwrap_or(from_path);
+                let stem = file_name
+                    .rsplit_once('.')
+                    .map_or(file_name, |(s, _)| if s.is_empty() { file_name } else { s });
+                if !stem.is_empty() {
+                    push_import_ref(out, stem, &path_node, file, module_id, from_path);
+                    if let Some(r) = out.last_mut() {
+                        r.imported_name = Some(stem.to_owned());
+                    }
+                }
+            }
+        }
+        return;
+    }
+    for child in node.children(&mut node.walk()) {
+        collect_includes(&child, bytes, file, out, module_id);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2075,5 +2121,102 @@ private:
         assert_eq!(ty("x").as_deref(), Some("Foo"), "declared local type");
         assert_eq!(ty("p").as_deref(), Some("Baz"), "param type");
         assert_eq!(ty("a"), None, "auto local must not carry a type");
+    }
+
+    #[test]
+    fn extracts_preproc_includes_as_import_refs_and_bindings() {
+        let src = r#"
+#include "foo.h"
+#include "dir/bar.hpp"
+#include <vector>
+"#;
+        let file = "src/main.cpp";
+        let facts = CppExtractor.extract(src, file).unwrap();
+        crate::validate_file_facts_with_context(
+            &facts,
+            crate::FileFactsValidationContext {
+                expected_file: file,
+                expected_language: Language::Cpp,
+                source_len: src.len(),
+            },
+        )
+        .unwrap();
+
+        let imports: Vec<_> = facts
+            .references
+            .iter()
+            .filter(|r| r.role == RefRole::Import)
+            .collect();
+        assert_eq!(imports.len(), 3, "expected 3 Import refs, got {imports:?}");
+
+        let by_path = |fp: &str| {
+            imports
+                .iter()
+                .find(|r| r.from_path.as_deref() == Some(fp))
+                .copied()
+        };
+        let foo = by_path("foo.h").expect("import for foo.h");
+        assert_eq!(foo.name, "foo");
+        assert_eq!(foo.imported_name.as_deref(), Some("foo"));
+        assert!(foo.source_module.is_some());
+
+        let bar = by_path("dir/bar.hpp").expect("import for dir/bar.hpp");
+        assert_eq!(bar.name, "bar");
+        assert_eq!(bar.imported_name.as_deref(), Some("bar"));
+
+        let vec_hdr = by_path("vector").expect("import for <vector>");
+        assert_eq!(vec_hdr.name, "vector");
+        assert_eq!(vec_hdr.imported_name.as_deref(), Some("vector"));
+
+        let import_bindings: Vec<_> = facts
+            .bindings
+            .iter()
+            .filter(|b| b.kind == BindingKind::Import)
+            .collect();
+        assert_eq!(
+            import_bindings.len(),
+            3,
+            "expected 3 Import bindings, got {import_bindings:?}"
+        );
+    }
+
+    #[test]
+    fn qualified_call_captures_scope_as_qualifier() {
+        let src = "void run() { Ns::func(); Class::method(); }";
+        let facts = CppExtractor.extract(src, "src/main.cpp").unwrap();
+
+        let func_ref = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "func")
+            .expect("Call ref for func");
+        assert_eq!(func_ref.qualifier.as_deref(), Some("Ns"));
+
+        let method_ref = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "method")
+            .expect("Call ref for method");
+        assert_eq!(method_ref.qualifier.as_deref(), Some("Class"));
+    }
+
+    #[test]
+    fn new_expression_emits_call_ref() {
+        let src = "void run() { auto a = new Foo(); auto b = new Ns::Widget(); }";
+        let facts = CppExtractor.extract(src, "src/main.cpp").unwrap();
+
+        let foo_ref = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "Foo")
+            .expect("Call ref for new Foo()");
+        assert_eq!(foo_ref.qualifier, None);
+
+        let widget_ref = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "Widget")
+            .expect("Call ref for new Ns::Widget()");
+        assert_eq!(widget_ref.qualifier.as_deref(), Some("Ns"));
     }
 }

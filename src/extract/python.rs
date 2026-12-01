@@ -165,7 +165,12 @@ impl PythonExtractor {
             Some("self"),
         )?;
         collect_inheritance(&root, bytes, file, &mut references);
-        collect_imports(&root, bytes, file, &mut references, &module_id);
+        let import_ctx = PyImportCtx {
+            bytes,
+            file,
+            module_id: &module_id,
+        };
+        collect_imports(&root, &import_ctx, &mut references, true);
         collect_type_references(&root, bytes, file, &mut references);
         collect_read_references(&root, bytes, file, &mut references);
         collect_write_references(&root, bytes, file, &mut references);
@@ -680,6 +685,74 @@ fn const_of<'a>(
     ))
 }
 
+fn is_init_file(file: &str) -> bool {
+    file == "__init__.py"
+        || file.ends_with("/__init__.py")
+        || file == "__init__.pyi"
+        || file.ends_with("/__init__.pyi")
+}
+
+/// Resolve leading-dot relative Python imports (`from . import x`, `from .sub
+/// import Foo`, `from ..other import Bar`) to their enclosing package path when
+/// known, preserving the raw specifier (e.g. `"."`) when no enclosing package
+/// segment exists so `from_path` stays non-empty.
+fn resolve_relative_from_path(raw_from_path: &str, file: &str) -> String {
+    if !raw_from_path.starts_with('.') {
+        return raw_from_path.to_owned();
+    }
+    let dot_count = raw_from_path.bytes().take_while(|&b| b == b'.').count();
+    let rest = &raw_from_path[dot_count..];
+    let mut pkg_parts = python_namespaces(file);
+    if !is_init_file(file) {
+        pkg_parts.pop();
+    }
+    let ups = dot_count.saturating_sub(1);
+    if ups <= pkg_parts.len() {
+        pkg_parts.truncate(pkg_parts.len() - ups);
+        for seg in rest.split('.').filter(|s| !s.is_empty()) {
+            pkg_parts.push(seg.to_owned());
+        }
+        if !pkg_parts.is_empty() {
+            return pkg_parts.join(".");
+        }
+    }
+    raw_from_path.to_owned()
+}
+
+struct PyImportCtx<'a> {
+    bytes: &'a [u8],
+    file: &'a str,
+    module_id: &'a str,
+}
+
+fn push_python_import_ref(
+    out: &mut Vec<Reference>,
+    ctx: &PyImportCtx<'_>,
+    name: &str,
+    node: &Node,
+    from_path: &str,
+    is_reexport: bool,
+    imported_name: Option<String>,
+) {
+    if name.is_empty() {
+        return;
+    }
+    out.push(Reference {
+        name: name.to_owned(),
+        occ: super::node_occurrence(node, ctx.file),
+        role: RefRole::Import,
+        source_module: Some(ctx.module_id.to_owned()),
+        from_path: (!from_path.is_empty()).then(|| from_path.to_owned()),
+        is_reexport,
+        imported_name,
+        qualifier: None,
+        scope: None,
+        type_ref_ctx: None,
+        cross_artifact: false,
+        self_receiver: false,
+    });
+}
+
 /// Recursively walk `node` collecting `Import` references for every
 /// `import_statement` and `import_from_statement` in the tree (covers top-level
 /// and function-local imports; both attribute correctly via span-containment in
@@ -687,25 +760,28 @@ fn const_of<'a>(
 ///
 /// Rules:
 /// - `import_from_statement`'s `module_name` field is the from-path (e.g.
-///   `pkg.models` in `from pkg.models import Config`).
+///   `pkg.models` in `from pkg.models import Config`, or resolved relative path).
 /// - `import_statement`'s imported names ARE the from-path (e.g. `import os` →
 ///   `from_path = "os"`; `import foo.bar` → `from_path = "foo.bar"`).
-/// - For a `dotted_name` child: emit the leaf segment (last `.`-separated part).
-/// - For an `aliased_import` child: emit the leaf of its `name` field (the real
-///   name), ignoring the `alias` field.
-/// - `wildcard_import` children (`from x import *`) produce no reference.
+/// - In `__init__.py` module scope, `from ... import ...` references are marked
+///   `is_reexport = true`; in any `.py` module scope, explicit `X as X`
+///   aliases are also marked `is_reexport = true`.
 fn collect_imports(
     node: &Node,
-    bytes: &[u8],
-    file: &str,
+    ctx: &PyImportCtx<'_>,
     out: &mut Vec<Reference>,
-    module_id: &str,
+    in_module_scope: bool,
 ) {
+    let bytes = ctx.bytes;
+    let file = ctx.file;
+    let module_id = ctx.module_id;
     match node.kind() {
         "import_from_statement" => {
             // Extract the from-path once from the `module_name` field.
             let module_name = node.child_by_field_name("module_name");
-            let from_path = module_name.map_or("", |n| node_text(&n, bytes));
+            let raw_from_path = module_name.map_or("", |n| node_text(&n, bytes));
+            let from_path = resolve_relative_from_path(raw_from_path, file);
+            let init_reexport = in_module_scope && is_init_file(file);
             // Every segment of the from-path is a module → emit a ModuleRef each,
             // positioned at that segment's own identifier node. Relative imports
             // (`from . import x`) have no `dotted_name` module_name → skip.
@@ -717,21 +793,70 @@ fn collect_imports(
                     "dotted_name" => {
                         let text = node_text(&child, bytes);
                         let leaf = super::simple_type_name(text, ".");
-                        super::push_import_ref(out, leaf, &child, file, module_id, from_path);
+                        push_python_import_ref(
+                            out,
+                            ctx,
+                            leaf,
+                            &child,
+                            &from_path,
+                            init_reexport,
+                            None,
+                        );
                     }
                     "aliased_import" => {
-                        // Take the real `name` field (a `dotted_name`), ignore `alias`.
                         if let Some(name_node) = child.child_by_field_name("name") {
                             let text = node_text(&name_node, bytes);
-                            let leaf = super::simple_type_name(text, ".");
-                            super::push_import_ref(
-                                out, leaf, &name_node, file, module_id, from_path,
-                            );
+                            let orig_leaf = super::simple_type_name(text, ".");
+                            let alias_node = child.child_by_field_name("alias");
+                            if init_reexport
+                                && let Some(ref alias_n) = alias_node
+                                && node_text(alias_n, bytes) != orig_leaf
+                            {
+                                let alias = node_text(alias_n, bytes);
+                                push_python_import_ref(
+                                    out,
+                                    ctx,
+                                    alias,
+                                    alias_n,
+                                    &from_path,
+                                    true,
+                                    Some(orig_leaf.to_owned()),
+                                );
+                            } else {
+                                let explicit_reexport = alias_node
+                                    .as_ref()
+                                    .is_some_and(|a| node_text(a, bytes) == orig_leaf);
+                                let is_reexport =
+                                    in_module_scope && (init_reexport || explicit_reexport);
+                                push_python_import_ref(
+                                    out,
+                                    ctx,
+                                    orig_leaf,
+                                    &name_node,
+                                    &from_path,
+                                    is_reexport,
+                                    None,
+                                );
+                            }
                         }
                     }
-                    // wildcard_import and anything else produce nothing.
                     _ => {}
                 }
+            }
+            if init_reexport
+                && let Some(wildcard) = node
+                    .children(&mut node.walk())
+                    .find(|c| c.kind() == "wildcard_import")
+            {
+                push_python_import_ref(
+                    out,
+                    ctx,
+                    "*",
+                    &wildcard,
+                    &from_path,
+                    true,
+                    Some("*".to_owned()),
+                );
             }
             // Import statements cannot contain nested import statements.
             return;
@@ -769,9 +894,11 @@ fn collect_imports(
         _ => {}
     }
 
+    let child_in_module =
+        in_module_scope && !matches!(node.kind(), "function_definition" | "class_definition");
     // Recurse into all children to cover nested/local imports.
     for child in node.children(&mut node.walk()) {
-        collect_imports(&child, bytes, file, out, module_id);
+        collect_imports(&child, ctx, out, child_in_module);
     }
 }
 
@@ -1186,6 +1313,28 @@ fn collect_bindings(root: &Node, bytes: &[u8], scopes: &[Scope]) -> Vec<Binding>
     out
 }
 
+fn is_python_class_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_uppercase() && name.chars().any(|c| c.is_ascii_lowercase())
+}
+
+fn inferred_constructor_type(assign: &Node, bytes: &[u8]) -> Option<String> {
+    let rhs = assign.child_by_field_name("right")?;
+    if rhs.kind() != "call" {
+        return None;
+    }
+    let func = rhs.child_by_field_name("function")?;
+    let callee = match func.kind() {
+        "identifier" => node_text(&func, bytes).to_owned(),
+        "attribute" => field_text(&func, "attribute", bytes)?,
+        _ => return None,
+    };
+    is_python_class_name(&callee).then_some(callee)
+}
+
 fn collect_bindings_dfs(node: &Node, bytes: &[u8], scopes: &[Scope], out: &mut Vec<Binding>) {
     match node.kind() {
         "function_definition" => {
@@ -1203,14 +1352,14 @@ fn collect_bindings_dfs(node: &Node, bytes: &[u8], scopes: &[Scope], out: &mut V
             {
                 let intro = left.start_byte();
                 let name = node_text(&left, bytes).to_owned();
-                // An explicit annotation `name: Foo` / `name: Foo = …` (the
-                // `type:` field) records the declared type. A plain
-                // `name = Foo()` leaves it `None`: Python is dynamic and PEP8
-                // capitalization is too weak a signal to infer a constructor
-                // type, so we fail closed rather than guess.
+                // Prefer an explicit annotation (`name: Foo` / `name: Foo = …`),
+                // otherwise infer a class constructor call (`name = Repo(...)` /
+                // `name = mod.Repo(...)`) while rejecting lowercase functions and
+                // ALL_CAPS constants like `FOO()`.
                 let type_name = node
                     .child_by_field_name("type")
-                    .map(|t| super::simple_type_name(node_text(&t, bytes), ".").to_owned());
+                    .map(|t| super::simple_type_name(node_text(&t, bytes), ".").to_owned())
+                    .or_else(|| inferred_constructor_type(node, bytes));
                 push_typed_binding(out, name, intro, BindingKind::Local, scopes, type_name);
             }
             for child in node.children(&mut node.walk()) {
@@ -1342,17 +1491,170 @@ mod tests {
     }
 
     #[test]
-    fn bare_constructor_local_leaves_type_name_none() {
-        // `x = Foo()` — no annotation. Python is dynamic; we fail closed rather
-        // than infer a type from PEP8 capitalization.
-        let src = "def f():\n    xyz = Foo()\n    return xyz\n";
+    fn untyped_constructor_local_infers_class_type_name() {
+        let src = "\
+def f():
+    xyz = Foo()
+    mod_inst = mod.Repo()
+    const_call = FOO()
+    fn_call = make_thing()
+    return xyz
+";
         let facts = PythonExtractor.extract(src, "src/c.py").unwrap();
-        let x_binding = facts
-            .bindings
+        let type_of = |name: &str| {
+            facts
+                .bindings
+                .iter()
+                .find(|b| b.kind == BindingKind::Local && b.name == name)
+                .map(|b| b.type_name.clone())
+                .unwrap_or_else(|| panic!("expected a Local binding for '{name}'"))
+        };
+        assert_eq!(type_of("xyz").as_deref(), Some("Foo"));
+        assert_eq!(type_of("mod_inst").as_deref(), Some("Repo"));
+        assert_eq!(type_of("const_call"), None);
+        assert_eq!(type_of("fn_call"), None);
+    }
+
+    #[test]
+    fn untyped_constructor_resolves_method_call_via_local_typed_call_resolver() {
+        use crate::graph::types::{Confidence, Provenance};
+        use crate::resolve::{LocalTypedCallResolver, Resolver};
+
+        let src = "\
+class Repo:
+    def save(self):
+        pass
+
+def run():
+    repo = Repo()
+    repo.save()
+";
+        let facts = PythonExtractor.extract(src, "src/c.py").unwrap();
+        let graph = LocalTypedCallResolver.resolve(&[facts]).unwrap();
+        let edges: Vec<_> = graph
+            .edges
             .iter()
-            .find(|b| b.kind == BindingKind::Local && b.name == "xyz")
-            .expect("expected a Local binding for 'xyz'");
-        assert_eq!(x_binding.type_name, None);
+            .filter(|e| e.provenance == Provenance::LocalType)
+            .collect();
+        assert_eq!(edges.len(), 1);
+        assert!(edges[0].from.to_scip_string().ends_with("run()."));
+        assert!(edges[0].to.to_scip_string().ends_with("Repo#save()."));
+        assert_eq!(edges[0].confidence, Confidence::Scoped);
+    }
+
+    #[test]
+    fn init_py_reexports_and_explicit_reexport_idiom_resolve_across_packages() {
+        use crate::graph::types::Confidence;
+        use crate::resolve::{Resolver, ScopeGraphResolver};
+
+        let sub = PythonExtractor
+            .extract("class Widget:\n    pass\n", "src/pkg/sub.py")
+            .unwrap();
+        let init = PythonExtractor
+            .extract("from .sub import Widget\n", "src/pkg/__init__.py")
+            .unwrap();
+        assert!(
+            init.references
+                .iter()
+                .any(|r| r.role == RefRole::Import && r.name == "Widget" && r.is_reexport),
+            "__init__.py from-imports must be marked is_reexport = true"
+        );
+
+        let reexporter = PythonExtractor
+            .extract("from .sub import Widget as Widget\n", "src/pkg/facade.py")
+            .unwrap();
+        assert!(
+            reexporter
+                .references
+                .iter()
+                .any(|r| r.role == RefRole::Import && r.name == "Widget" && r.is_reexport),
+            "explicit `X as X` idiom must mark is_reexport = true"
+        );
+
+        let app = PythonExtractor
+            .extract(
+                "from pkg import Widget\n\ndef run():\n    return Widget()\n",
+                "src/app.py",
+            )
+            .unwrap();
+        let facade_consumer = PythonExtractor
+            .extract(
+                "from pkg.facade import Widget\n\ndef build():\n    return Widget()\n",
+                "src/other.py",
+            )
+            .unwrap();
+
+        let graph = ScopeGraphResolver
+            .resolve(&[sub, init, reexporter, app, facade_consumer])
+            .unwrap();
+        let run_calls: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|e| e.role == RefRole::Call && e.from.to_scip_string().ends_with("run()."))
+            .collect();
+        assert_eq!(run_calls.len(), 1);
+        assert!(
+            run_calls[0]
+                .to
+                .to_scip_string()
+                .ends_with("pkg/sub/Widget#")
+        );
+        assert_eq!(run_calls[0].confidence, Confidence::Exact);
+
+        let build_calls: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|e| e.role == RefRole::Call && e.from.to_scip_string().ends_with("build()."))
+            .collect();
+        assert_eq!(build_calls.len(), 1);
+        assert!(
+            build_calls[0]
+                .to
+                .to_scip_string()
+                .ends_with("pkg/sub/Widget#")
+        );
+        assert_eq!(build_calls[0].confidence, Confidence::Exact);
+    }
+
+    #[test]
+    fn single_dot_relative_import_preserves_from_path_and_stitches() {
+        use crate::resolve::{Resolver, ScopeGraphResolver};
+
+        let root_facts = PythonExtractor
+            .extract("from . import item\n", "src/app.py")
+            .unwrap();
+        let root_ref = root_facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "item")
+            .expect("expected Import ref for item");
+        assert_eq!(root_ref.from_path.as_deref(), Some("."));
+
+        let pkg_init = PythonExtractor
+            .extract("def helper():\n    pass\n", "src/pkg/__init__.py")
+            .unwrap();
+        let sibling = PythonExtractor
+            .extract(
+                "from . import helper\n\ndef run():\n    helper()\n",
+                "src/pkg/worker.py",
+            )
+            .unwrap();
+        let pkg_ref = sibling
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "helper")
+            .expect("expected Import ref for helper");
+        assert_eq!(pkg_ref.from_path.as_deref(), Some("pkg"));
+
+        let graph = ScopeGraphResolver.resolve(&[pkg_init, sibling]).unwrap();
+        assert!(
+            graph.edges.iter().any(|e| {
+                e.role == RefRole::Call
+                    && e.from.to_scip_string().ends_with("pkg/worker/run().")
+                    && e.to.to_scip_string().ends_with("pkg/helper().")
+            }),
+            "single-dot relative import must stitch cleanly through enclosing package"
+        );
     }
 
     #[test]

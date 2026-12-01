@@ -43,7 +43,8 @@ use crate::symbol::Descriptor;
 use super::{
     ExtractCtx, Extractor, MIN_REF_LEN, attach_reference_scopes, collect_call_references,
     definition_bindings, field_text, import_bindings, innermost_scope, make_symbol, node_span,
-    node_text, one_line_signature, push_binding, push_ref, push_scope, push_type_ref,
+    node_text, one_line_signature, push_binding, push_import_ref, push_ref, push_scope,
+    push_type_ref,
 };
 
 /// Tree-sitter query capturing call-callee identifiers.
@@ -98,12 +99,9 @@ impl Extractor for SolidityExtractor {
         collect_decls(root, &ns_descriptors, false, &ctx, &mut defs);
         let def_bindings = definition_bindings(&defs);
         let mut symbols = defs;
-        symbols.push(super::module_symbol(
-            Language::Solidity,
-            &ns_strings,
-            file,
-            source.len(),
-        ));
+        let mod_sym = super::module_symbol(Language::Solidity, &ns_strings, file, source.len());
+        let module_id = mod_sym.id.to_scip_string();
+        symbols.push(mod_sym);
 
         let mut references = collect_call_references(
             &root,
@@ -114,7 +112,7 @@ impl Extractor for SolidityExtractor {
             ctx.file,
         )?;
         collect_inheritance(&root, ctx.bytes, ctx.file, &mut references);
-        collect_imports(&root, ctx.bytes, ctx.file, &mut references);
+        collect_imports(&root, ctx.bytes, ctx.file, &mut references, &module_id);
         collect_type_references(&root, ctx.bytes, ctx.file, &mut references);
         collect_read_references(&root, ctx.bytes, ctx.file, &mut references);
         collect_write_references(&root, ctx.bytes, ctx.file, &mut references);
@@ -990,24 +988,52 @@ fn collect_bindings_dfs(node: &Node, bytes: &[u8], scopes: &[Scope], out: &mut V
 /// Recursively walk `node` collecting `Import` references for every
 /// `import_directive` in the tree.
 ///
-/// Only named imports are emitted: `import {Foo, Bar} from "./x.sol"` yields
-/// two refs (`Foo`, `Bar`). Whole-file imports (`import "./lib.sol"`) and
-/// aliased imports (`import {Foo as F}` — the alias `F` is ignored, `Foo` is
-/// emitted) are handled correctly. The `source` field (the path string) is
-/// intentionally ignored — resolution is by leaf name, not file path.
-fn collect_imports(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Reference>) {
+/// Named imports (`import {Foo, Bar} from "./x.sol"`) emit one ref per
+/// `import_name` with `from_path` set to the unquoted `source` string.
+/// Whole-file aliased imports (`import "./Token.sol" as T` or
+/// `import * as T from "./Token.sol"`) emit the file stem (or alias) with
+/// `from_path`. Unaliased whole-file imports (`import "./lib.sol"`) emit
+/// nothing; aliased named imports (`import {Foo as F}`) emit `Foo`.
+fn collect_imports(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+    module_id: &str,
+) {
     if node.kind() == "import_directive" {
+        let from_path = node
+            .child_by_field_name("source")
+            .map(|n| {
+                super::node_text(&n, bytes)
+                    .trim_matches('"')
+                    .trim_matches('\'')
+            })
+            .unwrap_or("");
         let mut cursor = node.walk();
+        let mut emitted = false;
         for import_name_node in node.children_by_field_name("import_name", &mut cursor) {
             let name = super::node_text(&import_name_node, bytes);
-            super::push_ref(out, name, &import_name_node, file, RefRole::Import);
+            push_import_ref(out, name, &import_name_node, file, module_id, from_path);
+            emitted = true;
         }
+        if !emitted && let Some(alias_node) = node.child_by_field_name("alias") {
+            let file_name = from_path.rsplit('/').next().unwrap_or(from_path);
+            let stem = file_name.strip_suffix(".sol").unwrap_or(file_name);
+            let name = if !stem.is_empty() {
+                stem
+            } else {
+                super::node_text(&alias_node, bytes)
+            };
+            push_import_ref(out, name, &alias_node, file, module_id, from_path);
+        }
+        return;
     }
 
     // Recurse into all children so directives nested inside any structure are covered.
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_imports(&child, bytes, file, out);
+        collect_imports(&child, bytes, file, out, module_id);
     }
 }
 
@@ -1697,6 +1723,40 @@ contract Caller {
             imports.is_empty(),
             "expected no import refs but got {imports:?}"
         );
+    }
+
+    #[test]
+    fn import_carries_from_path() {
+        let src = r#"pragma solidity ^0.8.0;
+import {Token} from "./Token.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+"#;
+        let facts = extract(src, "contracts/App.sol");
+
+        let token = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "Token")
+            .expect("expected Import ref for 'Token'");
+        assert_eq!(token.from_path.as_deref(), Some("./Token.sol"));
+        assert!(token.source_module.is_some());
+
+        let erc20 = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "ERC20")
+            .expect("expected Import ref for 'ERC20'");
+        assert_eq!(
+            erc20.from_path.as_deref(),
+            Some("@openzeppelin/contracts/token/ERC20/ERC20.sol")
+        );
+        assert!(erc20.source_module.is_some());
+
+        assert!(facts.bindings.iter().any(|b| {
+            b.kind == BindingKind::Import
+                && b.name == "Token"
+                && b.target == crate::graph::types::BindingTarget::Import("./Token.sol".to_owned())
+        }));
     }
 
     // ── Tier-B scope / binding tests ─────────────────────────────────────────

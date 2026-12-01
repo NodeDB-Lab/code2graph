@@ -4,9 +4,7 @@
 name = "code2graph-cli"
 version.workspace = true
 edition.workspace = true
-# `zerompk` (cache codec) uses `core::hint::cold_path`, stable since 1.95, so the
-# CLI floor sits above the workspace library MSRV.
-rust-version = "1.95"
+rust-version.workspace = true
 license.workspace = true
 description = "Standalone project query and indexing consumer for code2graph."
 repository = "https://github.com/nodedb-lab/code2graph"

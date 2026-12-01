@@ -6,6 +6,7 @@
 //! error domains at their boundary.
 
 /// Errors that can arise while turning source into structural facts.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum CodegraphError {
     /// The language for an extension/path is not supported by code2graph.

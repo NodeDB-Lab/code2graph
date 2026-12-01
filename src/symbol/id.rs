@@ -71,6 +71,7 @@ enum SymbolRepr {
 
 /// Errors from parsing a SCIP symbol string (the inverse of
 /// [`SymbolId::to_scip_string`]). Surfaced via [`std::str::FromStr`].
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SymbolParseError {
     /// The input was empty.
@@ -122,11 +123,7 @@ pub struct SymbolId(Arc<SymbolRepr>);
 /// SCIP text omits code2graph's structural language/local-file coordinate, so
 /// transporting only [`SymbolId::to_scip_string`] is lossy. This value preserves
 /// that coordinate without exposing the private descriptor representation.
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SymbolIdWire {
     pub version: u32,
@@ -144,6 +141,7 @@ pub struct SymbolIdWire {
 }
 
 /// Errors converting a [`SymbolIdWire`] into a [`SymbolId`].
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum SymbolIdWireError {
     #[error("unsupported SymbolId wire version {0}")]
