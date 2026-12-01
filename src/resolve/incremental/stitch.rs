@@ -36,6 +36,55 @@ fn is_type_kind(kind: SymbolKind) -> bool {
     )
 }
 
+fn is_index_barrel_file(file: &str) -> bool {
+    let base = file.rsplit('/').next().unwrap_or(file);
+    let Some((stem, ext)) = base.rsplit_once('.') else {
+        return false;
+    };
+    stem == "index"
+        && matches!(
+            ext,
+            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+        )
+}
+
+fn reexport_module_matches(module_path: &[String], owner_file: &str, segs: &[String]) -> bool {
+    if segs.is_empty() {
+        return module_path.is_empty();
+    }
+    if module_path.ends_with(segs) {
+        return true;
+    }
+    is_index_barrel_file(owner_file)
+        && module_path
+            .split_last()
+            .is_some_and(|(last, dir_path)| last == "index" && dir_path.ends_with(segs))
+}
+
+fn instance_matches_namespaces(
+    instance: &DefinitionInstance,
+    namespaces: &[String],
+    allow_index_barrel: bool,
+) -> bool {
+    if namespaces_end_with(&instance.id, namespaces) {
+        return true;
+    }
+    if allow_index_barrel && !namespaces.is_empty() && is_index_barrel_file(&instance.owner_file) {
+        let ns: Vec<&str> = instance.id.namespaces_iter().collect();
+        if let Some((last, dir)) = ns.split_last()
+            && *last == "index"
+            && dir.len() >= namespaces.len()
+            && dir[dir.len() - namespaces.len()..]
+                .iter()
+                .zip(namespaces.iter())
+                .all(|(a, b)| *a == b.as_str())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Clone, Hash, PartialEq, Eq)]
 struct DefinitionInstance {
     owner_file: Arc<str>,
@@ -47,6 +96,7 @@ struct DefinitionInstance {
 struct ReExportInstance {
     owner_file: Arc<str>,
     ordinal: usize,
+    module_path: Vec<String>,
     source_path: Vec<String>,
 }
 
@@ -58,7 +108,7 @@ pub(crate) struct GlobalIndex {
     /// because module symbols have a `Namespace`-only id (no leaf name).
     modules_by_name: HashMap<String, HashSet<DefinitionInstance>>,
     types_by_name: HashMap<String, HashSet<DefinitionInstance>>,
-    reexports_by_path: HashMap<Vec<String>, HashSet<ReExportInstance>>,
+    reexports_by_name: HashMap<String, HashSet<ReExportInstance>>,
 }
 
 impl GlobalIndex {
@@ -70,7 +120,7 @@ impl GlobalIndex {
             by_name: HashMap::default(),
             modules_by_name: HashMap::default(),
             types_by_name: HashMap::default(),
-            reexports_by_path: HashMap::default(),
+            reexports_by_name: HashMap::default(),
         }
     }
 
@@ -179,14 +229,13 @@ impl GlobalIndex {
     fn insert_reexports(&mut self, owner_file: &str, reexports: &[ReExport]) {
         let owner_file = Arc::<str>::from(owner_file);
         for (ordinal, reexport) in reexports.iter().enumerate() {
-            let mut path = reexport.module_path.clone();
-            path.push(reexport.name.clone());
-            self.reexports_by_path
-                .entry(path)
+            self.reexports_by_name
+                .entry(reexport.name.clone())
                 .or_default()
                 .insert(ReExportInstance {
                     owner_file: Arc::clone(&owner_file),
                     ordinal,
+                    module_path: reexport.module_path.clone(),
                     source_path: reexport.source_path.clone(),
                 });
         }
@@ -194,17 +243,29 @@ impl GlobalIndex {
 
     fn remove_reexports(&mut self, owner_file: &str, reexports: &[ReExport]) {
         for (ordinal, reexport) in reexports.iter().enumerate() {
-            let mut path = reexport.module_path.clone();
-            path.push(reexport.name.clone());
-            if let Some(instances) = self.reexports_by_path.get_mut(&path) {
+            if let Some(instances) = self.reexports_by_name.get_mut(&reexport.name) {
                 instances.retain(|instance| {
                     instance.owner_file.as_ref() != owner_file || instance.ordinal != ordinal
                 });
                 if instances.is_empty() {
-                    self.reexports_by_path.remove(&path);
+                    self.reexports_by_name.remove(&reexport.name);
                 }
             }
         }
+    }
+
+    fn matching_reexports<'a>(
+        &'a self,
+        key: &str,
+        namespaces: &'a [String],
+    ) -> impl Iterator<Item = &'a ReExportInstance> {
+        self.reexports_by_name
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(move |export| {
+                reexport_module_matches(&export.module_path, &export.owner_file, namespaces)
+            })
     }
 
     fn resolved_path_instances(
@@ -212,13 +273,18 @@ impl GlobalIndex {
         path: &[String],
         type_only: bool,
         visited: &mut HashSet<Vec<String>>,
+        depth: usize,
     ) -> HashSet<DefinitionInstance> {
-        if !visited.insert(path.to_vec()) {
+        const MAX_REEXPORT_DEPTH: usize = 64;
+        if depth >= MAX_REEXPORT_DEPTH || !visited.insert(path.to_vec()) {
             return HashSet::default();
         }
         let Some((name, namespaces)) = path.split_last() else {
             return HashSet::default();
         };
+        if name == "*" {
+            return HashSet::default();
+        }
         let candidates = if type_only {
             self.types_by_name.get(name)
         } else {
@@ -227,19 +293,31 @@ impl GlobalIndex {
         let mut resolved = candidates
             .into_iter()
             .flatten()
-            .filter(|instance| namespaces_end_with(&instance.id, namespaces))
+            .filter(|instance| instance_matches_namespaces(instance, namespaces, depth > 0))
             .cloned()
             .collect::<HashSet<_>>();
-        if let Some(exports) = self.reexports_by_path.get(path) {
-            for export in exports {
-                resolved.extend(self.resolved_path_instances(
-                    &export.source_path,
-                    type_only,
-                    visited,
-                ));
-            }
+        for export in self.matching_reexports(name, namespaces) {
+            resolved.extend(self.resolved_path_instances(
+                &export.source_path,
+                type_only,
+                visited,
+                depth + 1,
+            ));
         }
-        visited.remove(path);
+        for export in self.matching_reexports("*", namespaces) {
+            let target_module = match export.source_path.split_last() {
+                Some((last, rest)) if last == "*" => rest,
+                _ => &export.source_path,
+            };
+            let mut next_path = target_module.to_vec();
+            next_path.push(name.to_owned());
+            resolved.extend(self.resolved_path_instances(
+                &next_path,
+                type_only,
+                visited,
+                depth + 1,
+            ));
+        }
         resolved
     }
 
@@ -247,11 +325,15 @@ impl GlobalIndex {
         &self,
         name: &str,
         segs: &[String],
+        qualified: bool,
         type_only: bool,
     ) -> Option<SymbolId> {
+        if segs.is_empty() && !qualified {
+            return None;
+        }
         let mut path = segs.to_vec();
         path.push(name.to_owned());
-        let resolved = self.resolved_path_instances(&path, type_only, &mut HashSet::default());
+        let resolved = self.resolved_path_instances(&path, type_only, &mut HashSet::default(), 0);
         let mut instances = resolved.iter();
         match (instances.next(), instances.next()) {
             (Some(only), None) => Some(only.id.clone()),
@@ -374,10 +456,10 @@ pub(crate) fn resolve_pending(p: &PendingRef, index: &GlobalIndex) -> Option<Edg
     let matched = match p.role {
         RefRole::ModuleRef => index.unique_module_match(&p.name, &p.segs).cloned(),
         RefRole::TypeRef if p.type_only => index
-            .unique_reexport_match(&p.name, &p.segs, true)
+            .unique_reexport_match(&p.name, &p.segs, p.qualified, true)
             .or_else(|| index.unique_type_match(&p.name, &p.segs).cloned()),
         RefRole::TypeRef => index
-            .unique_reexport_match(&p.name, &p.segs, false)
+            .unique_reexport_match(&p.name, &p.segs, p.qualified, false)
             .or_else(|| {
                 index
                     .unique_module_match(&p.name, &p.segs)
@@ -385,10 +467,10 @@ pub(crate) fn resolve_pending(p: &PendingRef, index: &GlobalIndex) -> Option<Edg
                     .cloned()
             }),
         _ if p.qualified => index
-            .unique_reexport_match(&p.name, &p.segs, false)
+            .unique_reexport_match(&p.name, &p.segs, true, false)
             .or_else(|| index.unique_qualified_match(&p.name, &p.segs).cloned()),
         _ => index
-            .unique_reexport_match(&p.name, &p.segs, false)
+            .unique_reexport_match(&p.name, &p.segs, false, false)
             .or_else(|| index.unique_match(&p.name, &p.segs).cloned()),
     }?;
     // A definition never links to itself (parity with Tier-A).
