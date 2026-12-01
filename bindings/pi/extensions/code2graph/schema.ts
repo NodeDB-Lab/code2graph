@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { Type } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
 export const DEFAULT_LIMIT=50, MAX_LIMIT=200;
 export function numberParam(description:string,defaultValue:number,minimum=1,maximum=MAX_LIMIT){return Type.Optional(Type.Number({description,default:defaultValue,minimum,maximum}));}
 export const tierParam=Type.Optional(Type.Union([Type.Literal("name"),Type.Literal("scope")],{description:"Resolution tier: name is recall-first; scope is scope-aware where available.",default:"scope"}));
