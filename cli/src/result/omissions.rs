@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::cache::CacheOmission;
-use crate::config::DEFAULT_MAX_OMISSIONS;
+use crate::config::{DEFAULT_MAX_OMISSIONS, ResourceLimits};
 
-use super::CacheOmissionOutput;
+use super::{CacheOmissionOutput, InventoryOmissionReasonOutput, InventoryReasonCountOutput};
 
 /// One persisted omission-reason count, ordered by its verbatim cache reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +28,26 @@ pub(crate) fn cache_omission_reasons(omissions: &[CacheOmission]) -> Vec<CacheRe
             reason: reason.to_owned(),
             count,
         })
+        .collect()
+}
+
+/// Counts every cached omission into typed inventory omission reasons.
+pub(crate) fn inventory_omission_reasons(
+    omissions: &[CacheOmission],
+    limits: &ResourceLimits,
+) -> Vec<InventoryReasonCountOutput> {
+    let mut counts = BTreeMap::<&str, (InventoryOmissionReasonOutput, usize)>::new();
+    for omission in omissions {
+        let Some(reason) = InventoryOmissionReasonOutput::from_cache_omission(omission, limits)
+        else {
+            continue;
+        };
+        let entry = counts.entry(&omission.reason).or_insert((reason, 0));
+        entry.1 += 1;
+    }
+    counts
+        .into_values()
+        .map(|(reason, count)| InventoryReasonCountOutput { reason, count })
         .collect()
 }
 

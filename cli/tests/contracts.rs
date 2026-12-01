@@ -208,14 +208,10 @@ fn binary_imports_missing_snapshot_file_is_a_no_match() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["schemaVersion"], 1);
+    assert_eq!(value["schema_version"], 1);
     assert_eq!(value["status"], "no-match");
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .starts_with("error: ")
-    );
 }
 
 #[test]
@@ -228,6 +224,8 @@ fn binary_help_and_version_are_successful_stdout_display_only() {
         assert!(output.status.success(), "{flag}");
         assert!(!output.stdout.is_empty(), "{flag}");
         assert!(output.stderr.is_empty(), "{flag}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("c2g"), "{flag}: {stdout}");
     }
 }
 
@@ -238,13 +236,10 @@ fn binary_usage_errors_map_to_two_and_emit_json_when_requested() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
+    assert!(output.stderr.is_empty());
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
     assert_eq!(value["status"], "error");
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .starts_with("error: ")
-    );
 }
 
 #[test]
@@ -275,7 +270,7 @@ fn binary_symbols_and_def_query_a_real_no_cache_project_losslessly() {
     let output_id: SymbolId = serde_json::from_value(symbols["results"][0]["id"].clone()).unwrap();
     assert_eq!(
         output_id.to_scip_string(),
-        symbols["results"][0]["idDisplay"].as_str().unwrap()
+        symbols["results"][0]["id_display"].as_str().unwrap()
     );
 
     let filtered = Command::new(env!("CARGO_BIN_EXE_c2g"))
@@ -332,14 +327,15 @@ fn binary_query_no_match_has_typed_json_human_output_and_exit_code() {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("lib.rs"), "pub fn present() {}\n").unwrap();
 
-    let json = Command::new(env!("CARGO_BIN_EXE_c2g"))
+    let json_output = Command::new(env!("CARGO_BIN_EXE_c2g"))
         .current_dir(project.path())
         .args(["symbols", "missing", "--no-cache", "--json"])
         .output()
         .unwrap();
-    assert_eq!(json.status.code(), Some(1));
-    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(json["schemaVersion"], 1);
+    assert_eq!(json_output.status.code(), Some(1));
+    assert!(json_output.stderr.is_empty());
+    let json: serde_json::Value = serde_json::from_slice(&json_output.stdout).unwrap();
+    assert_eq!(json["schema_version"], 1);
     assert_eq!(json["status"], "no-match");
     assert!(
         json["error"]
@@ -659,17 +655,14 @@ fn binary_zero_deadline_has_deterministic_timeout_json_and_exit_code() {
         .unwrap();
 
     assert_eq!(output.status.code(), Some(4));
+    assert!(output.stderr.is_empty());
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
         serde_json::json!({
-            "schemaVersion": 1,
+            "schema_version": 1,
             "status": "timeout",
             "error": "operation timed out"
         })
-    );
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "error: operation timed out\n"
     );
 }
 

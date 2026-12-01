@@ -53,7 +53,7 @@ fn usage_message(error: &clap::Error) -> String {
 
 #[derive(Parser)]
 #[command(
-    name = "code2graph",
+    name = "c2g",
     version = env!("CARGO_PKG_VERSION"),
     disable_help_subcommand = true
 )]
@@ -566,9 +566,12 @@ mod tests {
 
     #[test]
     fn help_and_version_are_display_control_flow() {
-        for args in [["code2graph", "--help"], ["code2graph", "--version"]] {
+        for args in [["c2g", "--help"], ["c2g", "--version"]] {
             match parse_from(args) {
-                Ok(ParseOutcome::Display(text)) => assert!(!text.is_empty()),
+                Ok(ParseOutcome::Display(text)) => {
+                    assert!(!text.is_empty());
+                    assert!(text.contains("c2g"), "expected binary name in: {text}");
+                }
                 Ok(ParseOutcome::Request(_)) => panic!("expected display control flow"),
                 Err(error) => panic!("expected display control flow: {error}"),
             }
@@ -648,12 +651,12 @@ mod tests {
         );
         assert!(
             parse_from([
-                "code2graph",
+                "c2g",
                 "def",
                 "--id-json",
                 r#"{"version":1,"scip":"local x","file":"src/a.rs","extra":true}"#
             ])
-            .is_err()
+            .is_ok()
         );
     }
 

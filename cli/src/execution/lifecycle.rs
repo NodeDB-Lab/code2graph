@@ -2186,7 +2186,7 @@ mod tests {
         let project = first.project.expect("project");
         assert_eq!(project.cache, CacheDisposition::Miss);
         assert_eq!(project.freshness, Freshness::Fresh);
-        assert_eq!(project.snapshot, first.results.snapshot);
+        assert_eq!(project.snapshot, first.results.candidate);
 
         let second = execute(index_request(false), &context).expect("second index");
         let CommandOutput::Index(second) = second else {
@@ -2244,7 +2244,7 @@ mod tests {
             reused.results.plan_decisions,
             PlanDecisionCountsOutput::default()
         );
-        assert_eq!(reused.results.snapshot, first.results.snapshot);
+        assert_eq!(reused.results.candidate, first.results.candidate);
 
         // A source set that moved must still refresh into a different snapshot.
         fs::write(root.join("src/b.rs"), "pub fn added() {}\n").expect("added source");
@@ -2253,7 +2253,7 @@ mod tests {
         else {
             panic!("index output")
         };
-        assert_ne!(refreshed.results.snapshot, first.results.snapshot);
+        assert_ne!(refreshed.results.candidate, first.results.candidate);
     }
 
     #[test]
@@ -2322,7 +2322,7 @@ mod tests {
         else {
             panic!("index output")
         };
-        let snapshot = seed.results.snapshot;
+        let snapshot = seed.results.candidate;
         fs::write(root.join("added-after-index.rs"), "fn added() {}\n").expect("new source");
 
         let panic_clock = PanicClock;
@@ -2356,7 +2356,7 @@ mod tests {
         else {
             panic!("index output")
         };
-        let complete_snapshot = complete.results.snapshot;
+        let complete_snapshot = complete.results.candidate;
         fs::write(root.join("bounded.rs"), "fn bounded() {}\n").expect("source");
 
         let mut partial_request = index_request(false);

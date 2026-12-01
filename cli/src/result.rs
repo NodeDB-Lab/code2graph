@@ -4,8 +4,8 @@ use code2graph::{Confidence, Provenance, RefRole, SymbolId, SymbolKind, TypeRefC
 use serde::{Deserialize, Serialize};
 
 mod omissions;
-pub(crate) use omissions::cache_omission_reasons;
 pub use omissions::{CacheReasonCountOutput, capped_omissions};
+pub(crate) use omissions::{cache_omission_reasons, inventory_omission_reasons};
 
 use crate::cache::{CacheCompleteness, CacheOmission, LoadedSnapshot};
 use crate::config::{ResolverTier, ResourceLimits};
@@ -94,27 +94,22 @@ pub struct ProjectOutput {
     pub freshness: Freshness,
     pub cache: CacheDisposition,
     pub completeness: CacheCompletenessOutput,
-    #[serde(rename = "omittedFiles")]
     pub omitted_files: usize,
-    /// Capped to [`crate::config::DEFAULT_MAX_OMISSIONS`] entries; `omittedFiles` carries the total.
+    /// Capped to [`crate::config::DEFAULT_MAX_OMISSIONS`] entries; `omitted_files` carries the total.
     pub omissions: Vec<CacheOmissionOutput>,
     /// Full snapshot counts, independent of the capped entry list.
-    #[serde(rename = "omissionReasons", default)]
+    #[serde(default)]
     pub omission_reasons: Vec<CacheReasonCountOutput>,
     /// Present only when `omissions` was capped, so a consumer can tell a short
     /// list from a complete one.
-    #[serde(
-        rename = "omissionsTruncated",
-        default,
-        skip_serializing_if = "is_false"
-    )]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub omissions_truncated: bool,
     /// Why a previously cached snapshot was discarded and rebuilt, when that
     /// happened during this run. A cache whose stored facts no longer satisfy
     /// their validation contract — after an upgrade changes that contract, say
     /// — is silently self-healed, which otherwise reports as an ordinary cache
     /// miss. Present only when a recovery actually occurred.
-    #[serde(rename = "cacheRecovery", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_recovery: Option<String>,
 }
 
@@ -165,6 +160,7 @@ impl From<SymbolKind> for SymbolKindOutput {
             SymbolKind::Column => Self::Column,
             SymbolKind::Resource => Self::Resource,
             SymbolKind::Other => Self::Other,
+            _ => Self::Other,
         }
     }
 }
@@ -192,6 +188,7 @@ impl From<RefRole> for RefRoleOutput {
             RefRole::TypeRef => Self::TypeRef,
             RefRole::Read => Self::Read,
             RefRole::Write => Self::Write,
+            _ => unreachable!("unhandled RefRole variant: {role:?}"),
         }
     }
 }
@@ -213,6 +210,7 @@ impl From<Confidence> for ConfidenceOutput {
             Confidence::NameOnly => Self::NameOnly,
             Confidence::Scoped => Self::Scoped,
             Confidence::Exact => Self::Exact,
+            _ => unreachable!("unhandled Confidence variant: {confidence:?}"),
         }
     }
 }
@@ -242,6 +240,7 @@ impl From<Provenance> for ProvenanceOutput {
             Provenance::NormalizedName => Self::NormalizedName,
             Provenance::External => Self::External,
             Provenance::CrossArtifact => Self::CrossArtifact,
+            _ => unreachable!("unhandled Provenance variant: {provenance:?}"),
         }
     }
 }
@@ -267,6 +266,7 @@ impl From<TypeRefContext> for TypeRefContextOutput {
             TypeRefContext::GenericArg => Self::GenericArg,
             TypeRefContext::Attribute => Self::Attribute,
             TypeRefContext::Other => Self::Other,
+            _ => Self::Other,
         }
     }
 }
@@ -276,7 +276,6 @@ impl From<TypeRefContext> for TypeRefContextOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SymbolOutput {
     pub id: SymbolId,
-    #[serde(rename = "idDisplay")]
     pub id_display: String,
     pub name: String,
     pub kind: SymbolKindOutput,
@@ -339,17 +338,17 @@ pub struct ReferenceOutput {
     pub name: String,
     pub role: RefRoleOutput,
     pub occurrence: OccurrenceOutput,
-    #[serde(rename = "sourceModule", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source_module: Option<String>,
-    #[serde(rename = "fromPath", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from_path: Option<String>,
-    #[serde(rename = "importedName", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub imported_name: Option<String>,
-    #[serde(rename = "isReexport", skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_reexport: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qualifier: Option<String>,
-    #[serde(rename = "typeRefContext", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub type_ref_context: Option<TypeRefContextOutput>,
 }
 
@@ -362,7 +361,7 @@ pub enum ModuleDependencyTargetOutput {
     /// Endpoints without a definition retain their complete structural identity.
     External {
         id: SymbolId,
-        #[serde(rename = "idDisplay")]
+        #[serde(rename = "id_display")]
         id_display: String,
     },
 }
@@ -412,6 +411,49 @@ pub enum InventoryOmissionReasonOutput {
     ReadError { error: StableIoErrorOutput },
 }
 
+impl InventoryOmissionReasonOutput {
+    pub(crate) fn from_cache_omission(
+        omission: &CacheOmission,
+        limits: &ResourceLimits,
+    ) -> Option<Self> {
+        let parse_limit = || {
+            omission
+                .detail
+                .strip_prefix("limit=")
+                .and_then(|value| value.parse::<usize>().ok())
+        };
+        if let Some(language) = omission.reason.strip_prefix("feature-disabled:") {
+            return Some(Self::FeatureDisabled {
+                language: language.to_owned(),
+            });
+        }
+        if let Some(kind) = omission.reason.strip_prefix("read-error:") {
+            return Some(Self::ReadError {
+                error: StableIoErrorOutput::from_tag(kind),
+            });
+        }
+        match omission.reason.as_str() {
+            "unrecognized-extension" => Some(Self::UnrecognizedExtension),
+            "symlink-file" => Some(Self::SymlinkFile),
+            "symlink-directory" => Some(Self::SymlinkDirectory),
+            "not-regular-file" => Some(Self::NotRegularFile),
+            "file-too-large" => Some(Self::FileTooLarge {
+                limit: parse_limit().unwrap_or(limits.max_file_bytes),
+            }),
+            "total-bytes-limit" => Some(Self::TotalBytesLimit {
+                limit: parse_limit().unwrap_or(limits.max_total_bytes),
+            }),
+            "file-count-limit" => Some(Self::FileCountLimit {
+                limit: parse_limit().unwrap_or(limits.max_files),
+            }),
+            "invalid-utf8" => Some(Self::InvalidUtf8),
+            "extraction-error" => Some(Self::ExtractionError),
+            "changed-during-read" => Some(Self::ChangedDuringRead),
+            _ => None,
+        }
+    }
+}
+
 impl From<&OmissionReason> for InventoryOmissionReasonOutput {
     fn from(value: &OmissionReason) -> Self {
         match value {
@@ -450,6 +492,24 @@ pub enum StableIoErrorOutput {
     WouldBlock,
     WriteZero,
     Other,
+}
+
+impl StableIoErrorOutput {
+    fn from_tag(tag: &str) -> Self {
+        match tag {
+            "not-found" => Self::NotFound,
+            "permission-denied" => Self::PermissionDenied,
+            "already-exists" => Self::AlreadyExists,
+            "invalid-input" => Self::InvalidInput,
+            "invalid-data" => Self::InvalidData,
+            "timed-out" => Self::TimedOut,
+            "interrupted" => Self::Interrupted,
+            "unexpected-eof" => Self::UnexpectedEof,
+            "would-block" => Self::WouldBlock,
+            "write-zero" => Self::WriteZero,
+            _ => Self::Other,
+        }
+    }
 }
 
 impl From<StableIoErrorKind> for StableIoErrorOutput {
@@ -561,7 +621,6 @@ impl From<&crate::refresh::RefreshPlan> for PlanDecisionCountsOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndexOutput {
     pub candidate: String,
-    pub snapshot: String,
     pub tier: ResolverTier,
     pub completeness: CacheCompletenessOutput,
     pub inventory_file_count: u64,
@@ -599,7 +658,6 @@ impl IndexOutput {
         let (omissions, omissions_truncated) = capped_omissions(&snapshot.omissions);
         Self {
             candidate: snapshot.candidate_id.to_string(),
-            snapshot: snapshot.candidate_id.to_string(),
             tier,
             completeness: snapshot.completeness.into(),
             inventory_file_count: snapshot.inventory_file_count,
@@ -653,7 +711,7 @@ impl StatusOutput {
                 admitted_bytes: usize::try_from(snapshot.inventory_total_bytes)
                     .unwrap_or(usize::MAX),
                 omitted_files: snapshot.omissions.len(),
-                omission_reasons: Vec::new(),
+                omission_reasons: inventory_omission_reasons(&snapshot.omissions, limits),
             },
             // The cached entries mirror `project.omissions` and are capped the
             // same way; `project.omitted_files` carries the full count and
@@ -784,7 +842,6 @@ pub struct SelectorOutput {
 /// Versioned output shared by every command-specific owned result record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputEnvelope<T> {
-    #[serde(rename = "schemaVersion")]
     pub schema_version: u32,
     pub status: OutputStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -817,7 +874,6 @@ impl<T> OutputEnvelope<T> {
 /// Versioned JSON-only failure record for the thin executable boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorEnvelope {
-    #[serde(rename = "schemaVersion")]
     pub schema_version: u32,
     pub status: OutputStatus,
     pub error: String,
@@ -896,7 +952,7 @@ mod tests {
         maximum_line.line = u32::MAX;
         assert_eq!(SymbolOutput::from(&maximum_line).line, u32::MAX);
         let json = serde_json::to_value(output).unwrap();
-        assert_eq!(json["idDisplay"], expected_display);
+        assert_eq!(json["id_display"], expected_display);
         assert_eq!(json["id"]["version"], 1);
     }
 
@@ -905,7 +961,12 @@ mod tests {
         let envelope = OutputEnvelope::new(OutputStatus::NoMatch, Vec::<String>::new());
         assert_eq!(
             serde_json::to_string(&envelope).unwrap(),
-            r#"{"schemaVersion":1,"status":"no-match","returned":0,"total":0,"truncated":false,"results":[]}"#
+            r#"{"schema_version":1,"status":"no-match","returned":0,"total":0,"truncated":false,"results":[]}"#
+        );
+        let error_envelope = ErrorEnvelope::new(OutputStatus::Error, "boom");
+        assert_eq!(
+            serde_json::to_string(&error_envelope).unwrap(),
+            r#"{"schema_version":1,"status":"error","error":"boom"}"#
         );
     }
 
@@ -938,6 +999,16 @@ mod tests {
             .unwrap(),
             r#"{"kind":"file","file":"src/lib.rs"}"#
         );
+        let external_id = SymbolId::local("vendor/api.rs", "ext");
+        let external_json = serde_json::to_value(&ModuleDependencyTargetOutput::External {
+            id_display: external_id.to_scip_string(),
+            id: external_id.clone(),
+        })
+        .unwrap();
+        assert_eq!(external_json["kind"], "external");
+        assert_eq!(external_json["id_display"], external_id.to_scip_string());
+        assert!(external_json.get("idDisplay").is_none());
+        assert!(external_json.get("id-display").is_none());
     }
 
     fn project_output_for_test(snapshot: &LoadedSnapshot, freshness: Freshness) -> ProjectOutput {
@@ -1008,14 +1079,19 @@ mod tests {
         );
         assert_eq!(status.inventory.admitted_files, 3);
         assert_eq!(status.cached_omissions[0].path, "src/large.rs");
-        assert!(status.inventory.omission_reasons.is_empty());
+        assert_eq!(
+            status.inventory.omission_reasons,
+            vec![InventoryReasonCountOutput {
+                reason: InventoryOmissionReasonOutput::FileTooLarge { limit: 1024 },
+                count: 1,
+            }]
+        );
     }
 
     #[test]
     fn index_and_stale_partial_status_have_golden_json_contracts() {
         let index = IndexOutput {
             candidate: "candidate".into(),
-            snapshot: "snapshot".into(),
             tier: ResolverTier::Scope,
             completeness: CacheCompletenessOutput::Partial,
             inventory_file_count: 3,
@@ -1046,7 +1122,6 @@ mod tests {
             serde_json::to_value(&index).unwrap(),
             serde_json::json!({
                 "candidate": "candidate",
-                "snapshot": "snapshot",
                 "tier": "scope",
                 "completeness": "partial",
                 "inventory_file_count": 3,
@@ -1078,15 +1153,16 @@ mod tests {
                 "project": {
                     "root": "/project", "snapshot": "snapshot", "tier": "scope",
                     "freshness": "stale", "cache": "hit", "completeness": "partial",
-                    "omittedFiles": 1,
-                    "omissionReasons": [{"reason": "file-too-large", "count": 1}],
+                    "omitted_files": 1,
+                    "omission_reasons": [{"reason": "file-too-large", "count": 1}],
                     "omissions": [{
                         "path": "src/large.rs", "reason": "file-too-large", "detail": "limit=1024"
                     }]
                 },
                 "inventory": {
                     "completeness": "partial", "admitted_files": 3, "admitted_bytes": 42,
-                    "omitted_files": 1, "omission_reasons": []
+                    "omitted_files": 1,
+                    "omission_reasons": [{"reason": {"kind": "file-too-large", "limit": 1024}, "count": 1}]
                 },
                 "cached_omissions": [{
                     "path": "src/large.rs", "reason": "file-too-large", "detail": "limit=1024"
@@ -1115,8 +1191,8 @@ mod tests {
                 serde_json::json!({
                     "root": "/project", "snapshot": "snapshot", "tier": "scope",
                     "freshness": spelling, "cache": "hit", "completeness": "partial",
-                    "omittedFiles": 1,
-                    "omissionReasons": [{"reason": "file-too-large", "count": 1}],
+                    "omitted_files": 1,
+                    "omission_reasons": [{"reason": "file-too-large", "count": 1}],
                     "omissions": [{
                         "path": "src/large.rs", "reason": "file-too-large", "detail": "limit=1024"
                     }]
@@ -1140,7 +1216,7 @@ mod tests {
             serde_json::to_value(complete).unwrap(),
             serde_json::json!({
                 "root": "/project", "snapshot": "snapshot", "tier": "scope", "freshness": "fresh",
-                "cache": "hit", "completeness": "complete", "omittedFiles": 0, "omissions": [], "omissionReasons": []
+                "cache": "hit", "completeness": "complete", "omitted_files": 0, "omissions": [], "omission_reasons": []
             })
         );
     }

@@ -66,6 +66,7 @@ const fn confidence_rank(confidence: Confidence) -> i64 {
         Confidence::NameOnly => 1,
         Confidence::Scoped => 2,
         Confidence::Exact => 3,
+        _ => 0,
     }
 }
 

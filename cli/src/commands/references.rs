@@ -147,6 +147,11 @@ mod tests {
         let json = serde_json::to_value(output).unwrap();
         assert!(json.get("confidence").is_none());
         assert_eq!(json["qualifier"], "outer::inner");
+        assert_eq!(json["source_module"], "local module");
+        assert_eq!(json["from_path"], "crate::model");
+        assert_eq!(json["type_ref_context"], "generic-arg");
+        assert!(json.get("imported_name").is_none());
+        assert!(json.get("is_reexport").is_none());
     }
 
     #[test]
@@ -173,10 +178,12 @@ mod tests {
         let json = serde_json::to_value(output).unwrap();
         assert_eq!(json["occurrence"]["file"], "src/a.rs");
         for field in [
-            "sourceModule",
-            "fromPath",
+            "source_module",
+            "from_path",
+            "imported_name",
+            "is_reexport",
             "qualifier",
-            "typeRefContext",
+            "type_ref_context",
             "confidence",
         ] {
             assert!(json.get(field).is_none(), "unexpected field {field}");
