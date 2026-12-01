@@ -95,7 +95,7 @@ pub struct ProjectOutput {
     pub cache: CacheDisposition,
     pub completeness: CacheCompletenessOutput,
     pub omitted_files: usize,
-    /// Capped to [`crate::config::DEFAULT_MAX_OMISSIONS`] entries; `omitted_files` carries the total.
+    /// Capped to `DEFAULT_MAX_OMISSIONS` entries; `omitted_files` carries the total.
     pub omissions: Vec<CacheOmissionOutput>,
     /// Full snapshot counts, independent of the capped entry list.
     #[serde(default)]
@@ -628,7 +628,7 @@ pub struct IndexOutput {
     /// Total extracted-and-omitted files, independent of `omissions` being capped.
     #[serde(default)]
     pub omitted_files: usize,
-    /// Capped to [`crate::config::DEFAULT_MAX_OMISSIONS`] entries; `omitted_files` carries the total.
+    /// Capped to `DEFAULT_MAX_OMISSIONS` entries; `omitted_files` carries the total.
     pub omissions: Vec<CacheOmissionOutput>,
     /// Full snapshot counts, independent of the capped entry list.
     #[serde(default)]
