@@ -278,8 +278,16 @@ jobs:
           test "${#roots[@]}" -eq 1
           publish "${roots[0]}"
   github-release:
-    needs: [validate, provenance]
-    if: inputs.github && needs.validate.outputs.is_prerelease != 'true'
+    needs: [validate, provenance, publish-crates, publish-pypi, publish-npm]
+    if: >-
+      always() && !cancelled() &&
+      inputs.github &&
+      needs.validate.outputs.is_prerelease != 'true' &&
+      needs.validate.result == 'success' &&
+      needs.provenance.result == 'success' &&
+      (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped') &&
+      (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped') &&
+      (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -287,7 +295,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.distribution_ref || inputs.tag }}
       - uses: actions/download-artifact@v8
         with:
           name: ${{ needs.provenance.outputs.artifact }}

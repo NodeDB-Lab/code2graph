@@ -244,11 +244,22 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("npm publish \"$tarball\" --access public --provenance", publish_step["run"])
         self.assertLess(text.index('for file in "${platform_tarballs[@]}"'), text.index('publish "${roots[0]}"'))
         github = release["jobs"]["github-release"]
-        self.assertEqual(github["if"], "inputs.github && needs.validate.outputs.is_prerelease != 'true'")
+        self.assertEqual(
+            github["needs"],
+            ["validate", "provenance", "publish-crates", "publish-pypi", "publish-npm"],
+        )
+        self.assertEqual(
+            github["if"],
+            "always() && !cancelled() && inputs.github && needs.validate.outputs.is_prerelease != 'true' "
+            "&& needs.validate.result == 'success' && needs.provenance.result == 'success' "
+            "&& (needs.publish-crates.result == 'success' || needs.publish-crates.result == 'skipped') "
+            "&& (needs.publish-pypi.result == 'success' || needs.publish-pypi.result == 'skipped') "
+            "&& (needs.publish-npm.result == 'success' || needs.publish-npm.result == 'skipped')",
+        )
         self.assertEqual(github["permissions"]["contents"], "write")
         self.assertNotIn("environment", github)
         self.assertTrue(str(github["steps"][0]["uses"]).startswith("actions/checkout@"))
-        self.assertEqual(github["steps"][0]["with"]["ref"], "${{ inputs.tag }}")
+        self.assertEqual(github["steps"][0]["with"]["ref"], "${{ inputs.distribution_ref || inputs.tag }}")
         release_step = next(step for step in github["steps"] if str(step.get("uses", "")).startswith("softprops/action-gh-release@"))
         self.assertEqual(release_step["with"]["tag_name"], "${{ inputs.tag }}")
         self.assertEqual(release_step["with"]["target_commitish"], "${{ needs.validate.outputs.source_sha }}")
