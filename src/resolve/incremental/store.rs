@@ -134,7 +134,13 @@ impl IncrementalGraph {
     pub fn upsert(&mut self, facts: &FileFacts) {
         // Legacy infallible API: extractor-produced facts are valid. Keep its
         // historical no-op-on-invalid behavior while sharing the checked path.
-        let _ = self.try_apply_changes(&[FileChange::Upsert(facts)]);
+        let _ = self.try_upsert(facts);
+    }
+
+    /// Validate `facts`, build its isolated subgraph, and atomically insert or
+    /// replace it in the store. On validation error the store is unchanged.
+    pub fn try_upsert(&mut self, facts: &FileFacts) -> Result<()> {
+        self.try_apply_changes(&[FileChange::Upsert(facts)])
     }
 
     /// Return the stored [`FileSubgraph`] for a file key, or `None` if the file
@@ -203,11 +209,9 @@ impl IncrementalGraph {
 
     /// Apply a checked, atomic group of file-fact changes.
     ///
-    /// This is intentionally crate-internal: [`FileChange`] is a transition
-    /// value contract, while this mutable store operation is reserved for the
-    /// tracked incremental layer. Duplicate targets (including an upsert and a
-    /// remove for the same path) are rejected before any state changes.
-    pub(crate) fn try_apply_changes(&mut self, changes: &[FileChange<'_>]) -> Result<()> {
+    /// Duplicate targets (including an upsert and a remove for the same path)
+    /// and malformed facts are rejected before any state changes.
+    pub fn try_apply_changes(&mut self, changes: &[FileChange<'_>]) -> Result<()> {
         self.try_apply_changes_bounded(changes).map(|_| ())
     }
 
@@ -1010,6 +1014,36 @@ mod tests {
         assert_eq!(store.len(), 1);
         assert!(store.subgraph("src/existing.rs").is_some());
         assert_multiset_eq(&store.graph(), &before);
+    }
+
+    #[cfg(feature = "rust")]
+    #[test]
+    fn try_upsert_validates_and_commits_atomically() {
+        let initial = RustExtractor
+            .extract("pub fn initial() {}", "src/existing.rs")
+            .unwrap();
+        let updated = RustExtractor
+            .extract("pub fn updated() {}", "src/existing.rs")
+            .unwrap();
+        let mut malformed = updated.clone();
+        malformed.scopes[0].parent = Some(malformed.scopes.len());
+
+        let mut store = IncrementalGraph::from_files(&[initial]);
+        let before = store.graph();
+        assert!(matches!(
+            store.try_upsert(&malformed),
+            Err(CodegraphError::MalformedFacts { .. })
+        ));
+        assert_multiset_eq(&store.graph(), &before);
+
+        store.try_upsert(&updated).expect("valid facts upsert");
+        assert!(
+            store
+                .graph()
+                .symbols
+                .iter()
+                .any(|symbol| symbol.name == "updated")
+        );
     }
 
     #[cfg(feature = "rust")]

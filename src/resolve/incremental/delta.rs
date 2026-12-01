@@ -25,6 +25,7 @@ impl ScopeSnapshotToken {
 }
 
 /// One file-level change in a scope-graph snapshot transition.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum FileChange<'a> {
     /// Insert or replace the facts for a file.
