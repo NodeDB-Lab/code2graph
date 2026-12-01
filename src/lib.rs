@@ -79,8 +79,12 @@ pub use graph::{
 };
 pub use lang::{Language, LanguageAvailability};
 pub use resolve::{
-    FILE_SUBGRAPH_SCHEMA_VERSION, FfiBridgeResolver, FileChange, FileSubgraph, IncrementalGraph,
-    LayeredResolver, Resolver, ScopeGraphDelta, ScopeGraphResolver, ScopeSnapshotToken,
+    ConformanceResolver, ExternalResolver, FILE_SUBGRAPH_SCHEMA_VERSION, FfiBridgeResolver,
+    FileChange, FileSubgraph, IncrementalGraph, LayeredResolver, LocalTypedCallResolver,
+    NormalizedNameResolver, Resolver, ScopeGraphDelta, ScopeGraphResolver, ScopeSnapshotToken,
     SymbolTableResolver, TrackedIncrementalGraph, supplement_scoped_graph,
 };
-pub use symbol::{Descriptor, Package, SymbolId, SymbolIdWire, SymbolIdWireError};
+pub use symbol::{
+    Descriptor, MethodDisambiguator, Package, SymbolId, SymbolIdWire, SymbolIdWireError,
+    SymbolParseError,
+};
