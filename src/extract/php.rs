@@ -36,7 +36,8 @@ use super::{
     ExtractCtx, Extractor, MIN_REF_LEN, attach_reference_scopes, child_text,
     collect_call_references, definition_bindings, field_text, import_bindings, innermost_scope,
     make_symbol, mark_receiver_qualifier_calls, mark_self_receiver_calls, node_span, node_text,
-    one_line_signature, push_binding, push_ref, push_scope, push_type_ref, push_typed_binding,
+    one_line_signature, push_binding, push_import_ref, push_ref, push_scope, push_type_ref,
+    push_typed_binding,
 };
 
 /// Tree-sitter query capturing call-callee identifiers.
@@ -46,7 +47,31 @@ const CALL_QUERY: &str = r#"
     function: (name) @callee)
   (member_call_expression
     name: (name) @callee)
+  (scoped_call_expression
+    scope: [
+      (name) @qualifier
+      (qualified_name (name) @qualifier)
+      (relative_name (name) @qualifier)
+      (relative_scope) @qualifier
+    ]
+    name: (name) @callee)
+  (object_creation_expression
+    (name) @callee)
+  (object_creation_expression
+    (qualified_name (name) @callee))
+  (object_creation_expression
+    (relative_name (name) @callee))
 ]
+"#;
+
+/// Scoped calls whose qualifier is the `self` keyword (`self::foo()`).
+///
+/// PHP parses both `self` and `parent` as `relative_scope`, so
+/// [`mark_self_receiver_calls`] applies a text gate comparing `@receiver`
+/// against `"self"`; `self::foo()` gets `self_receiver = true` and
+/// `qualifier = None`, while `parent::foo()` retains `qualifier = Some("parent")`.
+const SELF_SCOPED_CALL_QUERY: &str = r#"
+(scoped_call_expression scope: (relative_scope) @receiver name: (name) @callee)
 "#;
 
 /// Method calls whose receiver is written as the `$this` variable
@@ -109,12 +134,9 @@ impl Extractor for PhpExtractor {
         collect_defs(&root, &namespaces, &ctx, &mut defs);
         let def_bindings = definition_bindings(&defs);
         let mut symbols = defs;
-        symbols.push(super::module_symbol(
-            Language::Php,
-            &namespaces,
-            file,
-            source.len(),
-        ));
+        let mod_sym = super::module_symbol(Language::Php, &namespaces, file, source.len());
+        let module_id = mod_sym.id.to_scip_string();
+        symbols.push(mod_sym);
 
         let mut references =
             collect_call_references(&root, &ts_language, CALL_QUERY, Language::Php, bytes, file)?;
@@ -138,8 +160,17 @@ impl Extractor for PhpExtractor {
             &mut references,
             Some("$this"),
         )?;
+        mark_self_receiver_calls(
+            &root,
+            &ts_language,
+            SELF_SCOPED_CALL_QUERY,
+            Language::Php,
+            bytes,
+            &mut references,
+            Some("self"),
+        )?;
         collect_inheritance(&root, bytes, file, &mut references);
-        collect_imports(&root, bytes, file, &mut references);
+        collect_imports(&root, bytes, file, &mut references, &module_id, "");
         collect_type_references(&root, bytes, file, &mut references);
         collect_read_references(&root, bytes, file, &mut references);
         collect_write_references(&root, bytes, file, &mut references);
@@ -407,27 +438,54 @@ fn read_visibility(node: &Node, bytes: &[u8]) -> Visibility {
 /// `namespace_use_clause` in the tree.
 ///
 /// Handles both the flat form (`use App\Models\User;`) and the grouped form
-/// (`use App\Models\{User, Post};`) — the recursive walk reaches
-/// `namespace_use_clause` nodes inside `namespace_use_group` automatically.
-///
-/// For each clause the leaf name is derived from the `qualified_name` or `name`
-/// child via [`super::simple_type_name`] with `"\\"` as the separator; any
-/// `alias` field is ignored.
-fn collect_imports(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Reference>) {
+/// (`use App\Models\{User, Post};`), preserving the normalized `/` namespace
+/// prefix as `from_path` (e.g. `"App/Models"`) so it matches PHP namespace
+/// descriptors during cross-file resolution. Any `alias` field is ignored.
+fn collect_imports(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+    module_id: &str,
+    group_prefix: &str,
+) {
+    if node.kind() == "namespace_use_declaration" {
+        let prefix = node
+            .children(&mut node.walk())
+            .find(|c| c.kind() == "namespace_name")
+            .map(|n| node_text(&n, bytes).trim_matches('\\').replace('\\', "/"))
+            .unwrap_or_default();
+        for child in node.children(&mut node.walk()) {
+            collect_imports(&child, bytes, file, out, module_id, &prefix);
+        }
+        return;
+    }
+
     if node.kind() == "namespace_use_clause" {
         // Find the child node that holds the fully-qualified name.
         for child in node.children(&mut node.walk()) {
             if matches!(child.kind(), "qualified_name" | "name") {
-                let leaf = super::simple_type_name(node_text(&child, bytes), "\\");
-                super::push_ref(out, leaf, &child, file, RefRole::Import);
+                let raw = node_text(&child, bytes).trim_start_matches('\\');
+                let (sub_prefix, leaf) = match raw.rsplit_once('\\') {
+                    Some((p, n)) => (p.replace('\\', "/"), n),
+                    None => (String::new(), raw),
+                };
+                let from_path = match (group_prefix.is_empty(), sub_prefix.is_empty()) {
+                    (true, true) => String::new(),
+                    (false, true) => group_prefix.to_owned(),
+                    (true, false) => sub_prefix,
+                    (false, false) => format!("{group_prefix}/{sub_prefix}"),
+                };
+                push_import_ref(out, leaf, &child, file, module_id, &from_path);
                 break;
             }
         }
+        return;
     }
 
     // Recurse into all children so grouped use-clauses are reached.
     for child in node.children(&mut node.walk()) {
-        collect_imports(&child, bytes, file, out);
+        collect_imports(&child, bytes, file, out, module_id, group_prefix);
     }
 }
 
@@ -1186,6 +1244,88 @@ class C extends \App\Base {}";
             "expected 'Post' in {import_names:?}"
         );
         assert_eq!(import_names.len(), 2);
+    }
+
+    #[test]
+    fn import_use_populates_from_path_and_binding() {
+        let src = "<?php\nuse App\\Models\\User;\nuse App\\Models\\{Post, Sub\\Admin};\n";
+        let facts = PhpExtractor.extract(src, "src/Foo.php").unwrap();
+
+        let by_import = |n: &str| {
+            facts
+                .references
+                .iter()
+                .find(|r| r.role == RefRole::Import && r.name == n)
+                .unwrap_or_else(|| panic!("expected Import ref for '{n}'"))
+        };
+        let user = by_import("User");
+        assert_eq!(user.from_path.as_deref(), Some("App/Models"));
+        assert!(user.source_module.is_some());
+
+        let post = by_import("Post");
+        assert_eq!(post.from_path.as_deref(), Some("App/Models"));
+
+        let admin = by_import("Admin");
+        assert_eq!(admin.from_path.as_deref(), Some("App/Models/Sub"));
+
+        assert!(facts.bindings.iter().any(|b| {
+            b.kind == BindingKind::Import
+                && b.name == "User"
+                && b.target == crate::graph::types::BindingTarget::Import("App/Models".to_owned())
+        }));
+    }
+
+    #[test]
+    fn scoped_call_captures_qualifier_and_self_receiver() {
+        let src = r#"<?php
+class Service {
+    public function run() {
+        Foo::bar();
+        parent::baz();
+        self::qux();
+    }
+}
+"#;
+        let facts = PhpExtractor.extract(src, "src/Service.php").unwrap();
+
+        let by_call = |n: &str| {
+            facts
+                .references
+                .iter()
+                .find(|r| r.role == RefRole::Call && r.name == n)
+                .unwrap_or_else(|| panic!("expected Call ref for '{n}'"))
+        };
+
+        let bar = by_call("bar");
+        assert_eq!(bar.qualifier.as_deref(), Some("Foo"));
+        assert!(!bar.self_receiver);
+
+        let baz = by_call("baz");
+        assert_eq!(baz.qualifier.as_deref(), Some("parent"));
+        assert!(!baz.self_receiver);
+
+        let qux = by_call("qux");
+        assert_eq!(qux.qualifier, None);
+        assert!(qux.self_receiver);
+    }
+
+    #[test]
+    fn object_creation_emits_call_ref() {
+        let src = r#"<?php
+function build() {
+    $a = new Foo();
+    $b = new App\Models\Bar();
+}
+"#;
+        let facts = PhpExtractor.extract(src, "src/build.php").unwrap();
+        let calls: Vec<&str> = facts
+            .references
+            .iter()
+            .filter(|r| r.role == RefRole::Call)
+            .map(|r| r.name.as_str())
+            .collect();
+        assert!(calls.contains(&"Foo"), "expected 'Foo' in {calls:?}");
+        assert!(calls.contains(&"Bar"), "expected 'Bar' in {calls:?}");
     }
 
     #[test]
