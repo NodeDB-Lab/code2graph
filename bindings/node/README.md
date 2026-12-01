@@ -27,9 +27,50 @@ console.log(languageOf("src/main.go")); // "go"
 console.log(languageOf("unknown.xyz")); // null
 ```
 
-The addon is a CommonJS package, so CJS `require("@nodedb-lab/code2graph")` works too — ESM `import` resolves via Node's interop.
+The addon is a CommonJS package, so CJS `require("@nodedb-lab/code2graph")` works too. ESM `import` resolves via Node's interop.
 
-The `tier` argument to `buildGraph` is `"name"` (default, Tier A — fast, recall-first, `NameOnly` confidence) or `"scope"` (Tier B — scope-graph path resolution, `Scoped`/`Exact` confidence).
+`buildGraph(files, tier?, ffi?)` accepts three `tier` values and an optional `ffi` boolean:
+
+| Option | Behavior |
+| --- | --- |
+| `"name"` (default) | Runs `SymbolTableResolver` (fast, recall-first, `NameOnly` confidence). |
+| `"scope"` | Runs `LayeredResolver::default_scoped()` (lexical scope, import, qualified path, conformance, and local-typed call resolution with `Scoped`/`Exact` confidence). |
+| `"dense"` | Runs `LayeredResolver::default_dense()` (full stack: name table, scope graph, FFI bridge, conformance, local-typed calls, external imports, and case-folded names). |
+| `ffi` (default `false`) | Adds `FfiBridgeResolver` when `tier` is `"name"` or `"scope"`. Ignored for `"dense"`, which already includes FFI bridges. |
+
+`extractWithBindings(file, source, customRules?, includeDefaults?)` extracts symbols, references, and embedded code-to-SQL references. Built-in query-binding rules run when `includeDefaults` is omitted or `true`. Pass `customRules` as `{ lang, construct, sqlArg }` objects to add project rules.
+
+`extractFiles(files, rules?, includeDefaults?)` extracts an array of `{ path, source }` objects and preserves input order. Extraction runs across worker threads when `files.length >= 8`.
+
+```js
+import { extractWithBindings, extractFiles, buildGraph } from "@nodedb-lab/code2graph";
+
+const single = extractWithBindings(
+  "src/repo.py",
+  'my_sql("SELECT id FROM users")',
+  [{ lang: "python", construct: "my_sql", sqlArg: 0 }],
+  false,
+);
+const batch = extractFiles([
+  { path: "src/db.sql", source: "CREATE TABLE users (id INT);" },
+  { path: "src/repo.py", source: 'cursor.execute("SELECT id FROM users")' },
+]);
+const graph = buildGraph(batch, "dense");
+```
+
+## IncrementalGraph
+
+`IncrementalGraph` keeps a Tier-B resolved graph current one file at a time.
+
+```js
+import { extract, IncrementalGraph } from "@nodedb-lab/code2graph";
+
+const inc = new IncrementalGraph();
+inc.upsert(extract("src/a.rs", "pub fn helper() {}"));
+inc.upsert(extract("src/b.rs", "use crate::a::helper;\npub fn run() { helper(); }"));
+const graph = inc.resolve();
+inc.remove("src/b.rs");
+```
 
 ## Identity wire format
 
@@ -51,7 +92,7 @@ index.impact(symbolId, 3, 100, "Call", "Scoped", "ScopeGraph");
 
 `symbol`, `incoming`, `outgoing`, and `impact` require a lossless ID object, never a bare SCIP string. A global ID is `{ version: 1, scip, lang }`; a local ID is `{ version: 1, scip, file }`. `idsWithScip` is deliberately plural because global IDs with different `lang` coordinates and local IDs with different `file` coordinates can render to the same SCIP string. Edges may also name endpoint-only IDs, which are traversable but return `null` from `symbol`.
 
-`incoming`, `outgoing`, and `impact` apply every supplied exact filter: `role` is one of `Call`, `IsImplementation`, `Import`, `ModuleRef`, `TypeRef`, `Read`, or `Write`; `minConfidence` is `Heuristic`, `NameOnly`, `Scoped`, or `Exact`; `provenance` is `SymbolTable`, `ScopeGraph`, `FfiBridge`, `Conformance`, `NormalizedName`, or `External`. Omitted filters mean every role/provenance and a `Heuristic` minimum confidence. `limit` must be a positive `u32`; query output is structural-ID/edge-key deterministic. `impact` traverses incoming edges, excludes the seed, terminates cycles, and returns `{ steps, truncated }`. `truncated` is true only when the requested depth or node limit omitted a matching reachable ID; there is no `visited` field.
+`incoming`, `outgoing`, and `impact` apply every supplied exact filter. `role` is `Call`, `IsImplementation`, `Import`, `ModuleRef`, `TypeRef`, `Read`, or `Write`. `minConfidence` is `Heuristic`, `NameOnly`, `Scoped`, or `Exact`. `provenance` is `SymbolTable`, `ScopeGraph`, `FfiBridge`, `Conformance`, `LocalType`, `NormalizedName`, `External`, or `CrossArtifact`. Omitted filters allow every role and provenance and set the minimum confidence to `Heuristic`. `limit` must be a positive `u32`, and query output order is deterministic. `impact` traverses incoming edges, excludes the seed, terminates cycles, and returns `{ steps, truncated }`. `truncated` is true only when the requested depth or node limit omitted a matching reachable ID. No `visited` field is returned.
 
 `npm test` runs both the loader hardening check and the executable GraphIndex fixture coverage.
 
