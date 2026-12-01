@@ -23,7 +23,7 @@ pub struct ImpactOptions {
 }
 
 /// One reverse-reachability result row.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImpactStep {
     /// The structurally identified symbol impacted by the seed.
     pub symbol: SymbolId,
@@ -41,7 +41,7 @@ pub struct ImpactStep {
 ///
 /// Edges are owned so the result remains valid after a database cursor advances
 /// or an in-memory index is replaced.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImpactResult {
     /// One selected path row per reachable non-seed structural identity.
     pub steps: Vec<ImpactStep>,

@@ -63,6 +63,7 @@ impl<'de> serde::Deserialize<'de> for MethodDisambiguator {
 /// Its explicit structural sort order is namespace, type, term, method, type
 /// parameter, parameter, meta, then macro. New variants must be appended (or
 /// assigned a new explicit rank) rather than reordered.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Descriptor {

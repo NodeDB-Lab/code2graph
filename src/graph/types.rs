@@ -50,6 +50,7 @@ pub struct Occurrence {
 
 /// What kind of program element a symbol is. Cross-language superset; not every
 /// variant applies to every language.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SymbolKind {
@@ -88,8 +89,9 @@ pub enum SymbolKind {
 /// unambiguously present — never guessed. The set is intentionally minimal and
 /// additively extensible (event handlers etc. may be added later without breaking
 /// consumers).
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryPoint {
     /// The definition is a language entry point. Emitted for:
     /// - a function/method named `main`: Rust/Go/C/C++ `main` (Go gated to
@@ -113,6 +115,7 @@ pub enum EntryPoint {
 
 /// The declared visibility of a [`Symbol`] — a neutral fact, not a policy. The
 /// extractor records what the syntax says; the consumer decides what to filter.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Visibility {
@@ -133,7 +136,7 @@ pub enum Visibility {
 
 /// A symbol definition found in a source file.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     /// SCIP-aligned identity.
     pub id: SymbolId,
@@ -164,6 +167,7 @@ pub struct Symbol {
 ///
 /// Declaration order is the stable structural sort order used by [`EdgeKey`].
 /// New variants must be appended rather than reordered.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RefRole {
@@ -193,6 +197,7 @@ pub enum RefRole {
 
 /// Sub-type position for a [`RefRole::TypeRef`] reference — lets consumers ask
 /// "what uses T as a return type" without splitting the `TypeRef` role.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TypeRefContext {
@@ -213,7 +218,7 @@ pub enum TypeRefContext {
 /// A reference (call site / usage) found in a source file. Pre-resolution it
 /// carries only the written `name`; the resolver links it to a [`Symbol`].
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reference {
     /// The bare identifier as written at the use site.
     pub name: String,
@@ -274,6 +279,7 @@ pub type ScopeId = usize;
 
 /// What kind of lexical name-resolution region a scope is. Cross-language
 /// superset; not every variant applies to every language.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScopeKind {
@@ -302,6 +308,7 @@ pub struct Scope {
 }
 
 /// What kind of binding a name introduces — drives lexical visibility rules.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BindingKind {
@@ -317,6 +324,7 @@ pub enum BindingKind {
 }
 
 /// What a binding resolves to — the target of a name introduced by a [`Binding`].
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindingTarget {
@@ -363,6 +371,7 @@ pub struct Binding {
 /// More-precise compares greater, so consumers can write threshold filters such
 /// as `edge.confidence >= Confidence::Scoped` to drop `NameOnly` edges, or
 /// `edge.confidence >= Confidence::NameOnly` to drop the lowest `Heuristic` tier.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Confidence {
@@ -390,6 +399,7 @@ pub enum Confidence {
 /// — e.g. trust scope-resolved edges over name-matched ones, or treat the
 /// deterministic-but-cross-runtime FFI bridges specially — independently of the
 /// per-edge confidence.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Provenance {
@@ -435,6 +445,7 @@ pub enum Provenance {
 /// The application binary interface a symbol is exported under for
 /// cross-language linkage. Cross-language superset; grows as binding generators
 /// are recognised.
+#[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FfiAbi {
@@ -526,7 +537,7 @@ impl PartialOrd for EdgeKey {
 
 /// A resolved directed edge between two symbols.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edge {
     pub from: SymbolId,
     pub to: SymbolId,
@@ -558,7 +569,7 @@ impl Edge {
 
 /// The neutral facts extracted from a single file (extractor output, resolver input).
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileFacts {
     /// File path relative to the project root.
     pub file: String,
@@ -570,18 +581,21 @@ pub struct FileFacts {
     pub references: Vec<Reference>,
     /// Lexical scopes discovered in this file; indexed by [`ScopeId`].
     /// Empty until a scope-aware extractor populates it.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub scopes: Vec<Scope>,
     /// Name bindings discovered in this file. Empty until a scope-aware
     /// extractor populates it.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub bindings: Vec<Binding>,
     /// Cross-language export markers discovered in this file (e.g. Rust
     /// `#[no_mangle]` functions). Empty unless the language has FFI exports.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub ffi_exports: Vec<FfiExport>,
 }
 
 /// The resolved whole-project graph: definitions plus cross-file edges.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeGraph {
     pub symbols: Vec<Symbol>,
     pub edges: Vec<Edge>,
@@ -939,8 +953,15 @@ mod serde_tests {
 
         let json = serde_json::to_string(&facts).expect("serialize FileFacts");
         let facts2: FileFacts = serde_json::from_str(&json).expect("deserialize FileFacts");
-        // FileFacts does not derive PartialEq; assert JSON stability instead.
-        let json2 = serde_json::to_string(&facts2).expect("re-serialize FileFacts");
-        assert_eq!(json, json2);
+        assert_eq!(facts, facts2);
+    }
+
+    #[test]
+    fn file_facts_deserializes_with_missing_optional_collections() {
+        let json = r#"{"file":"src/auth.rs","lang":"rust","symbols":[],"references":[]}"#;
+        let facts: FileFacts = serde_json::from_str(json).expect("deserialize FileFacts");
+        assert!(facts.scopes.is_empty());
+        assert!(facts.bindings.is_empty());
+        assert!(facts.ffi_exports.is_empty());
     }
 }

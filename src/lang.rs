@@ -6,6 +6,7 @@
 //! resolution dispatch off it.
 
 /// Whether a language's extractor is included in this build.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LanguageAvailability {
     /// The Cargo feature for this language is enabled.
@@ -15,6 +16,7 @@ pub enum LanguageAvailability {
 }
 
 /// A source language code2graph knows how to parse.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
     Rust,

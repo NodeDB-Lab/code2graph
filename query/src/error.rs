@@ -11,6 +11,7 @@ pub type Result<T> = std::result::Result<T, QueryError>;
 
 /// Failures that preserve the structural identity involved in a query-index
 /// operation or snapshot-delta application.
+#[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum QueryError {
     /// An index cannot contain two definitions with one structural identity.
