@@ -37,12 +37,20 @@ use super::{
     push_typed_binding, simple_type_name,
 };
 
-/// Tree-sitter query capturing call-callee identifiers.
+/// Tree-sitter query capturing call-callee identifiers and constructor calls.
 const CALL_QUERY: &str = r#"
 (call_expression
   function: [
     (identifier) @callee
     (member_expression property: (property_identifier) @callee)
+  ]
+)
+(new_expression
+  constructor: [
+    (identifier) @callee
+    (member_expression
+      object: (_) @qualifier
+      property: (property_identifier) @callee)
   ]
 )
 "#;
@@ -114,7 +122,8 @@ pub(super) fn extract_ecmascript(
     lang: Language,
     rules: Option<&BindingRules>,
 ) -> Result<FileFacts> {
-    let ts_language = if file.ends_with(".tsx") || file.ends_with(".jsx") {
+    let is_tsx = file.ends_with(".tsx") || file.ends_with(".jsx");
+    let ts_language = if is_tsx {
         crate::grammar::tsx()
     } else {
         crate::grammar::typescript()
@@ -140,6 +149,7 @@ pub(super) fn extract_ecmascript(
     // CommonJS `module.exports` / `exports.x` — promote existing top-level
     // symbols to Public (identity-preserving) or synthesize inline exports.
     collect_commonjs_exports(&root, &ctx, &namespaces, &mut defs);
+    promote_es_exports(&root, bytes, &mut defs);
     let def_bindings = definition_bindings(&defs);
     let mut symbols = defs;
     let mod_sym = super::module_symbol(lang, &namespaces, file, source.len());
@@ -151,6 +161,9 @@ pub(super) fn extract_ecmascript(
     // recorded as an Import reference by `collect_commonjs_imports` below, so drop
     // the redundant Call ref to avoid noise.
     references.retain(|r| !(r.role == RefRole::Call && r.name == "require"));
+    if is_tsx {
+        collect_jsx_component_references(&root, bytes, file, &mut references);
+    }
     mark_self_receiver_calls(
         &root,
         &ts_language,
@@ -171,6 +184,14 @@ pub(super) fn extract_ecmascript(
     collect_inheritance(&root, bytes, file, &mut references);
     collect_imports(&root, bytes, file, &mut references, &module_id);
     collect_commonjs_imports(&root, bytes, file, &mut references, &module_id);
+    collect_es_reexports(
+        &root,
+        &ctx,
+        &symbols,
+        &namespaces,
+        &module_id,
+        &mut references,
+    );
     collect_type_references(&root, bytes, file, &mut references);
     collect_read_references(&root, bytes, file, &mut references);
     collect_property_access_references(&root, bytes, file, &mut references);
@@ -643,6 +664,66 @@ fn collect_inheritance(node: &Node, bytes: &[u8], file: &str, out: &mut Vec<Refe
     }
 }
 
+fn parse_module_specifier(node: &Node, bytes: &[u8]) -> String {
+    let raw = node_text(node, bytes);
+    let unquoted = raw.trim_matches('"').trim_matches('\'');
+    strip_module_extension(unquoted).to_owned()
+}
+
+/// Capture JSX/TSX component tag references (`<Component />`, `<Button>`,
+/// `<Icons.Arrow />`) as [`RefRole::Call`] references, ignoring lowercase HTML tags.
+fn collect_jsx_component_references(
+    node: &Node,
+    bytes: &[u8],
+    file: &str,
+    out: &mut Vec<Reference>,
+) {
+    if matches!(
+        node.kind(),
+        "jsx_opening_element" | "jsx_self_closing_element"
+    ) && let Some(name_node) = node.child_by_field_name("name")
+    {
+        match name_node.kind() {
+            "identifier" => {
+                let name = node_text(&name_node, bytes);
+                if name.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
+                    push_ref(out, name, &name_node, file, RefRole::Call);
+                }
+            }
+            "member_expression" => {
+                if let (Some(obj), Some(prop)) = (
+                    name_node.child_by_field_name("object"),
+                    name_node.child_by_field_name("property"),
+                ) {
+                    let prop_name = node_text(&prop, bytes);
+                    let qualifier = node_text(&obj, bytes);
+                    if !prop_name.is_empty() && !qualifier.is_empty() {
+                        out.push(Reference {
+                            name: prop_name.to_owned(),
+                            occ: node_occurrence(&prop, file),
+                            role: RefRole::Call,
+                            source_module: None,
+                            from_path: None,
+                            is_reexport: false,
+                            imported_name: None,
+                            qualifier: Some(qualifier.to_owned()),
+                            scope: None,
+                            type_ref_ctx: None,
+                            cross_artifact: false,
+                            self_receiver: false,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for child in node.children(&mut node.walk()) {
+        collect_jsx_component_references(&child, bytes, file, out);
+    }
+}
+
 /// Recursively walk `node` collecting `Import` references for every
 /// `import_statement` in the tree.
 ///
@@ -673,11 +754,7 @@ fn collect_imports(
         // The raw text includes surrounding quotes; strip both styles.
         let from_path = node
             .child_by_field_name("source")
-            .map(|n| {
-                let raw = super::node_text(&n, bytes);
-                let unquoted = raw.trim_matches('"').trim_matches('\'');
-                strip_module_extension(unquoted).to_owned()
-            })
+            .map(|n| parse_module_specifier(&n, bytes))
             .unwrap_or_default();
 
         // Locate the `import_clause` child (may be absent for bare `import "x"`).
@@ -783,9 +860,7 @@ fn require_string_arg(call: &Node, bytes: &[u8]) -> Option<String> {
     if first.kind() != "string" {
         return None;
     }
-    let raw = node_text(&first, bytes);
-    let unquoted = raw.trim_matches('"').trim_matches('\'');
-    Some(strip_module_extension(unquoted).to_owned())
+    Some(parse_module_specifier(&first, bytes))
 }
 
 /// Emit the Import reference(s) for a `require(...)` call from the binding shape
@@ -854,6 +929,307 @@ fn emit_bare_require(
     if !leaf.is_empty() {
         super::push_import_ref(out, leaf, call, file, module_id, from_path);
     }
+}
+
+/// Promote locally-declared top-level symbols exported via `export { A, B }`
+/// or `export default Foo` to [`Visibility::Public`].
+fn promote_es_exports(node: &Node, bytes: &[u8], defs: &mut [Symbol]) {
+    if node.kind() == "export_statement" && node.child_by_field_name("source").is_none() {
+        for child in node.children(&mut node.walk()) {
+            if child.kind() == "export_clause" {
+                for spec in child.children(&mut child.walk()) {
+                    if spec.kind() == "export_specifier"
+                        && let Some(name_node) = spec.child_by_field_name("name")
+                        && name_node.kind() == "identifier"
+                    {
+                        promote_existing(defs, node_text(&name_node, bytes));
+                    }
+                }
+            }
+        }
+        if let Some(value) = node.child_by_field_name("value")
+            && value.kind() == "identifier"
+        {
+            promote_existing(defs, node_text(&value, bytes));
+        }
+        return;
+    }
+    for child in node.children(&mut node.walk()) {
+        promote_es_exports(&child, bytes, defs);
+    }
+}
+
+fn push_reexport_ref(
+    out: &mut Vec<Reference>,
+    ctx: &ReexportWalkCtx<'_>,
+    name: &str,
+    imported_name: Option<String>,
+    node: &Node,
+    from_path: Option<String>,
+) {
+    if name.is_empty() {
+        return;
+    }
+    out.push(Reference {
+        name: name.to_owned(),
+        occ: node_occurrence(node, ctx.file),
+        role: RefRole::Import,
+        source_module: Some(ctx.module_id.to_owned()),
+        from_path: from_path.filter(|fp| !fp.is_empty()),
+        is_reexport: true,
+        imported_name,
+        qualifier: None,
+        scope: None,
+        type_ref_ctx: None,
+        cross_artifact: false,
+        self_receiver: false,
+    });
+}
+
+fn collect_local_import_map(
+    node: &Node,
+    bytes: &[u8],
+    out: &mut std::collections::HashMap<String, (String, Option<String>)>,
+) {
+    match node.kind() {
+        "import_statement" => {
+            let from_path = node
+                .child_by_field_name("source")
+                .map(|n| parse_module_specifier(&n, bytes))
+                .unwrap_or_default();
+            if let Some(clause) = node
+                .children(&mut node.walk())
+                .find(|c| c.kind() == "import_clause")
+            {
+                for child in clause.children(&mut clause.walk()) {
+                    match child.kind() {
+                        "identifier" => {
+                            out.insert(
+                                node_text(&child, bytes).to_owned(),
+                                (from_path.clone(), None),
+                            );
+                        }
+                        "named_imports" => {
+                            for spec in child.children(&mut child.walk()) {
+                                if spec.kind() != "import_specifier" {
+                                    continue;
+                                }
+                                let Some(name_node) = spec.child_by_field_name("name") else {
+                                    continue;
+                                };
+                                if name_node.kind() != "identifier" {
+                                    continue;
+                                }
+                                let orig = node_text(&name_node, bytes);
+                                if let Some(alias) = spec
+                                    .child_by_field_name("alias")
+                                    .filter(|a| a.kind() == "identifier")
+                                {
+                                    let alias_text = node_text(&alias, bytes);
+                                    out.insert(
+                                        alias_text.to_owned(),
+                                        (
+                                            from_path.clone(),
+                                            (alias_text != orig).then(|| orig.to_owned()),
+                                        ),
+                                    );
+                                } else {
+                                    out.insert(orig.to_owned(), (from_path.clone(), None));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
+        }
+        "call_expression"
+            if node
+                .child_by_field_name("function")
+                .is_some_and(|f| f.kind() == "identifier" && node_text(&f, bytes) == "require") =>
+        {
+            if let Some(from_path) = require_string_arg(node, bytes)
+                && let Some(vd) = node.parent().filter(|p| p.kind() == "variable_declarator")
+                && let Some(name) = vd.child_by_field_name("name")
+            {
+                match name.kind() {
+                    "identifier" => {
+                        out.insert(node_text(&name, bytes).to_owned(), (from_path, None));
+                    }
+                    "object_pattern" => {
+                        for child in name.named_children(&mut name.walk()) {
+                            if child.kind() == "shorthand_property_identifier_pattern" {
+                                out.insert(
+                                    node_text(&child, bytes).to_owned(),
+                                    (from_path.clone(), None),
+                                );
+                            } else if child.kind() == "pair_pattern"
+                                && let (Some(key), Some(val)) = (
+                                    child.child_by_field_name("key"),
+                                    child.child_by_field_name("value"),
+                                )
+                                && key.kind() == "property_identifier"
+                                && val.kind() == "identifier"
+                            {
+                                let orig = node_text(&key, bytes);
+                                let local = node_text(&val, bytes);
+                                out.insert(
+                                    local.to_owned(),
+                                    (from_path.clone(), (local != orig).then(|| orig.to_owned())),
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    for child in node.children(&mut node.walk()) {
+        collect_local_import_map(&child, bytes, out);
+    }
+}
+
+struct ReexportWalkCtx<'a> {
+    bytes: &'a [u8],
+    file: &'a str,
+    symbols: &'a [Symbol],
+    self_from: &'a str,
+    module_id: &'a str,
+    local_imports: &'a std::collections::HashMap<String, (String, Option<String>)>,
+}
+
+/// Emit re-export [`RefRole::Import`] references for ES barrel statements
+/// (`export { A, B }`, `export { A as B } from './x'`, `export * from './x'`,
+/// `export * as ns from './x'`).
+fn collect_es_reexports(
+    root: &Node,
+    extract_ctx: &ExtractCtx<'_>,
+    symbols: &[Symbol],
+    namespaces: &[String],
+    module_id: &str,
+    out: &mut Vec<Reference>,
+) {
+    let mut local_imports = std::collections::HashMap::new();
+    collect_local_import_map(root, extract_ctx.bytes, &mut local_imports);
+    let self_from = format!("./{}", super::module_name(namespaces, extract_ctx.file));
+    let ctx = ReexportWalkCtx {
+        bytes: extract_ctx.bytes,
+        file: extract_ctx.file,
+        symbols,
+        self_from: &self_from,
+        module_id,
+        local_imports: &local_imports,
+    };
+
+    fn walk(node: &Node, ctx: &ReexportWalkCtx<'_>, out: &mut Vec<Reference>) {
+        if node.kind() == "export_statement" {
+            let from_path = node
+                .child_by_field_name("source")
+                .map(|n| parse_module_specifier(&n, ctx.bytes));
+            let clause = node
+                .children(&mut node.walk())
+                .find(|c| c.kind() == "export_clause");
+            let ns_export = node
+                .children(&mut node.walk())
+                .find(|c| c.kind() == "namespace_export");
+
+            if let Some(clause) = clause {
+                for spec in clause.children(&mut clause.walk()) {
+                    if spec.kind() != "export_specifier" {
+                        continue;
+                    }
+                    let Some(name_node) = spec.child_by_field_name("name") else {
+                        continue;
+                    };
+                    if name_node.kind() != "identifier" {
+                        continue;
+                    }
+                    let orig_name = node_text(&name_node, ctx.bytes);
+                    let alias_node = spec
+                        .child_by_field_name("alias")
+                        .filter(|a| a.kind() == "identifier");
+                    let (occ_node, export_name) = match alias_node {
+                        Some(alias) => (alias, node_text(&alias, ctx.bytes)),
+                        None => (name_node, orig_name),
+                    };
+
+                    if let Some(ref fp) = from_path {
+                        let imported_name =
+                            (export_name != orig_name).then(|| orig_name.to_owned());
+                        push_reexport_ref(
+                            out,
+                            ctx,
+                            export_name,
+                            imported_name,
+                            &occ_node,
+                            Some(fp.clone()),
+                        );
+                    } else if let Some((imp_from, imp_orig)) = ctx.local_imports.get(orig_name) {
+                        let imported_name = imp_orig
+                            .clone()
+                            .or_else(|| (export_name != orig_name).then(|| orig_name.to_owned()));
+                        push_reexport_ref(
+                            out,
+                            ctx,
+                            export_name,
+                            imported_name,
+                            &occ_node,
+                            Some(imp_from.clone()),
+                        );
+                    } else if ctx.symbols.iter().any(|s| {
+                        s.name == orig_name
+                            && !matches!(
+                                s.kind,
+                                SymbolKind::Module | SymbolKind::Method | SymbolKind::Field
+                            )
+                    }) {
+                        if export_name != orig_name {
+                            push_reexport_ref(
+                                out,
+                                ctx,
+                                export_name,
+                                Some(orig_name.to_owned()),
+                                &occ_node,
+                                Some(ctx.self_from.to_owned()),
+                            );
+                        }
+                    } else {
+                        let imported_name =
+                            (export_name != orig_name).then(|| orig_name.to_owned());
+                        push_reexport_ref(out, ctx, export_name, imported_name, &occ_node, None);
+                    }
+                }
+            } else if let Some(ns) = ns_export {
+                if let Some(id_node) = ns
+                    .children(&mut ns.walk())
+                    .find(|c| c.kind() == "identifier")
+                {
+                    push_reexport_ref(
+                        out,
+                        ctx,
+                        node_text(&id_node, ctx.bytes),
+                        Some("*".to_owned()),
+                        &id_node,
+                        from_path,
+                    );
+                }
+            } else if from_path.is_some()
+                && let Some(star) = node.children(&mut node.walk()).find(|c| c.kind() == "*")
+            {
+                push_reexport_ref(out, ctx, "*", Some("*".to_owned()), &star, from_path);
+            }
+            return;
+        }
+
+        for child in node.children(&mut node.walk()) {
+            walk(&child, ctx, out);
+        }
+    }
+
+    walk(root, &ctx, out);
 }
 
 /// Scan direct children of `root` for CommonJS export assignments and reflect
@@ -1234,8 +1610,13 @@ fn is_non_read_position(node: &Node) -> bool {
         None => return true, // root — not a read
     };
     match parent.kind() {
-        // Call callee: `helper()` — function field of call_expression.
+        // Call / constructor / JSX component callees — already Call refs (or HTML tags).
         "call_expression" => parent.child_by_field_name("function").as_ref() == Some(node),
+        "new_expression" => parent.child_by_field_name("constructor").as_ref() == Some(node),
+        "jsx_opening_element" | "jsx_self_closing_element" | "jsx_closing_element" => {
+            parent.child_by_field_name("name").as_ref() == Some(node)
+        }
+        "jsx_namespace_name" => true,
         // Declaration names (function/class/method/generator).
         kind if DECL_KINDS_WITH_NAME.contains(&kind) => {
             parent.child_by_field_name("name").as_ref() == Some(node)
@@ -1246,9 +1627,8 @@ fn is_non_read_position(node: &Node) -> bool {
         "required_parameter" | "optional_parameter" => {
             parent.child_by_field_name("pattern").as_ref() == Some(node)
         }
-        // Import specifier / clause / namespace — already Import refs.
-        "import_clause" => true,
-        "import_specifier" => true,
+        // Import / export specifier / clause / namespace — already Import refs.
+        "import_clause" | "import_specifier" | "export_specifier" | "namespace_export" => true,
         // Shorthand property in an object literal: `{ foo }` — `foo` is both
         // key and value; treat as a read (the value side). The grammar represents
         // this as `shorthand_property_identifier`, not `identifier`, so this arm
@@ -1375,16 +1755,21 @@ fn collect_property_access_references(
 }
 
 /// True when `member_expr` (a `member_expression`) is the `function:` callee of a
-/// parent `call_expression` — i.e. a method call `x.foo()`, already captured as a
-/// [`RefRole::Call`] reference by [`CALL_QUERY`]. Such nodes must NOT also be
-/// emitted as a property Read by [`collect_property_access_references`].
+/// parent `call_expression`, the `constructor:` of a `new_expression`, or the
+/// `name:` of a JSX element tag. Such nodes must NOT also be emitted as a
+/// property Read by [`collect_property_access_references`].
 fn is_method_call_callee(member_expr: &Node) -> bool {
-    member_expr
-        .parent()
-        .filter(|p| p.kind() == "call_expression")
-        .and_then(|p| p.child_by_field_name("function"))
-        .as_ref()
-        == Some(member_expr)
+    let Some(parent) = member_expr.parent() else {
+        return false;
+    };
+    match parent.kind() {
+        "call_expression" => parent.child_by_field_name("function").as_ref() == Some(member_expr),
+        "new_expression" => parent.child_by_field_name("constructor").as_ref() == Some(member_expr),
+        "jsx_opening_element" | "jsx_self_closing_element" | "jsx_closing_element" => {
+            parent.child_by_field_name("name").as_ref() == Some(member_expr)
+        }
+        _ => false,
+    }
 }
 
 // ── Query-binding scan (cross-artifact code→SQL edges) ───────────────────────
@@ -2709,5 +3094,281 @@ export const Y = 2;
             .expect("expected a synthesized 'API_URL' symbol");
         assert_eq!(api.kind, SymbolKind::Const);
         assert_eq!(api.visibility, Visibility::Public);
+    }
+
+    // ── Barrel re-exports, constructors, JSX components ──────────────────────
+
+    #[test]
+    fn ts_barrel_reexports_named_aliased_and_wildcard() {
+        let src = "\
+export { Alpha, Beta as AliasedBeta } from './sub';
+export * from './wild';
+import { Gamma } from './local_dep';
+export { Gamma };
+export { Solo };
+";
+        let facts = TypeScriptExtractor
+            .extract(src, "src/barrel/index.ts")
+            .unwrap();
+
+        let alpha = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "Alpha" && r.is_reexport)
+            .expect("expected re-export Import ref for Alpha");
+        assert_eq!(alpha.from_path.as_deref(), Some("./sub"));
+        assert_eq!(alpha.imported_name, None);
+
+        let beta = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "AliasedBeta" && r.is_reexport)
+            .expect("expected aliased re-export Import ref for AliasedBeta");
+        assert_eq!(beta.from_path.as_deref(), Some("./sub"));
+        assert_eq!(beta.imported_name.as_deref(), Some("Beta"));
+
+        let wild = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "*" && r.is_reexport)
+            .expect("expected wildcard re-export Import ref");
+        assert_eq!(wild.from_path.as_deref(), Some("./wild"));
+        assert_eq!(wild.imported_name.as_deref(), Some("*"));
+
+        let gamma = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "Gamma" && r.is_reexport)
+            .expect("expected re-export Import ref for locally imported Gamma");
+        assert_eq!(gamma.from_path.as_deref(), Some("./local_dep"));
+
+        let solo = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Import && r.name == "Solo" && r.is_reexport)
+            .expect("expected re-export Import ref for bare export { Solo }");
+        assert_eq!(solo.from_path, None);
+
+        assert!(
+            facts
+                .bindings
+                .iter()
+                .any(|b| b.kind == BindingKind::Import && b.name == "AliasedBeta"),
+            "expected Import binding for AliasedBeta"
+        );
+    }
+
+    #[test]
+    fn ts_barrel_reexports_resolve_through_scope_graph() {
+        use crate::graph::types::Confidence;
+        use crate::resolve::{Resolver, ScopeGraphResolver};
+
+        let jwt = TypeScriptExtractor
+            .extract(
+                "export function validateToken() {}\nexport class Session {}\n",
+                "src/auth/jwt.ts",
+            )
+            .unwrap();
+        let extra = TypeScriptExtractor
+            .extract("export function auditLog() {}\n", "src/auth/extra.ts")
+            .unwrap();
+        let auth_index = TypeScriptExtractor
+            .extract(
+                "export { validateToken, Session as AuthSession } from './jwt';\nexport * from './extra';\n",
+                "src/auth/index.ts",
+            )
+            .unwrap();
+        let root_index = TypeScriptExtractor
+            .extract(
+                "export { validateToken, AuthSession, auditLog } from './auth';\n",
+                "src/index.ts",
+            )
+            .unwrap();
+        let app = TypeScriptExtractor
+            .extract(
+                "\
+import { validateToken, AuthSession, auditLog } from './index';
+export function run() {
+    validateToken();
+    auditLog();
+    return new AuthSession();
+}
+",
+                "src/app.ts",
+            )
+            .unwrap();
+
+        let graph = ScopeGraphResolver
+            .resolve(&[jwt, extra, auth_index, root_index, app])
+            .unwrap();
+
+        let run_calls: Vec<_> = graph
+            .edges
+            .iter()
+            .filter(|e| e.role == RefRole::Call && e.from.to_scip_string().ends_with("run()."))
+            .collect();
+        assert_eq!(
+            run_calls.len(),
+            3,
+            "expected all 3 calls in run() to resolve through chained barrels, got {:?}",
+            run_calls
+                .iter()
+                .map(|e| e.to.to_scip_string())
+                .collect::<Vec<_>>()
+        );
+        assert!(run_calls.iter().all(|e| e.confidence == Confidence::Exact));
+        assert!(
+            run_calls
+                .iter()
+                .any(|e| e.to.to_scip_string().ends_with("auth/jwt/validateToken()."))
+        );
+        assert!(
+            run_calls
+                .iter()
+                .any(|e| e.to.to_scip_string().ends_with("auth/extra/auditLog()."))
+        );
+        assert!(
+            run_calls
+                .iter()
+                .any(|e| e.to.to_scip_string().ends_with("auth/jwt/Session#"))
+        );
+    }
+
+    #[test]
+    fn ts_wildcard_reexport_cycle_terminates_without_false_edge() {
+        use crate::resolve::{Resolver, ScopeGraphResolver};
+
+        let a = TypeScriptExtractor
+            .extract("export * from './b';\n", "src/a.ts")
+            .unwrap();
+        let b = TypeScriptExtractor
+            .extract("export * from './a';\n", "src/b.ts")
+            .unwrap();
+        let c = TypeScriptExtractor
+            .extract(
+                "import { missingFn } from './a';\nexport function run() { missingFn(); }\n",
+                "src/c.ts",
+            )
+            .unwrap();
+
+        let graph = ScopeGraphResolver.resolve(&[a, b, c]).unwrap();
+        assert!(
+            !graph
+                .edges
+                .iter()
+                .any(|e| e.role == RefRole::Call && e.from.to_scip_string().ends_with("run().")),
+            "cyclic wildcard re-exports must terminate cleanly with no false edge"
+        );
+    }
+
+    #[test]
+    fn ts_new_expression_emits_call_refs() {
+        let src = "function run() { const a = new MyService(); const b = new ns.Worker(); return [a, b]; }";
+        let facts = TypeScriptExtractor.extract(src, "src/app.ts").unwrap();
+
+        let my_service = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "MyService")
+            .expect("expected Call ref for new MyService()");
+        assert_eq!(my_service.qualifier, None);
+
+        let worker = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "Worker")
+            .expect("expected Call ref for new ns.Worker()");
+        assert_eq!(worker.qualifier.as_deref(), Some("ns"));
+
+        assert!(
+            !facts
+                .references
+                .iter()
+                .any(|r| r.role == RefRole::Read
+                    && matches!(r.name.as_str(), "MyService" | "Worker")),
+            "constructor callees must not also emit Read refs"
+        );
+    }
+
+    #[test]
+    fn tsx_component_refs_emit_call_and_ignore_html_tags() {
+        let src = "\
+export function Page() {
+    return (
+        <div className=\"box\">
+            <span>hello</span>
+            <Component />
+            <Card>
+                <Ns.Button />
+            </Card>
+        </div>
+    );
+}
+";
+        let facts = TypeScriptExtractor.extract(src, "src/Page.tsx").unwrap();
+
+        let component = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "Component")
+            .expect("expected Call ref for <Component />");
+        assert_eq!(component.qualifier, None);
+
+        let card = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "Card")
+            .expect("expected Call ref for <Card>");
+        assert_eq!(card.qualifier, None);
+
+        let button = facts
+            .references
+            .iter()
+            .find(|r| r.role == RefRole::Call && r.name == "Button")
+            .expect("expected Call ref for <Ns.Button />");
+        assert_eq!(button.qualifier.as_deref(), Some("Ns"));
+
+        assert!(
+            !facts
+                .references
+                .iter()
+                .any(|r| matches!(r.name.as_str(), "div" | "span")),
+            "lowercase HTML tags must NOT be emitted as references"
+        );
+    }
+
+    #[test]
+    fn jsx_component_refs_resolve_through_barrel() {
+        use crate::extract::JavaScriptExtractor;
+        use crate::resolve::{Resolver, ScopeGraphResolver};
+
+        let button = JavaScriptExtractor
+            .extract(
+                "export function ActionBtn() { return <button />; }",
+                "src/ui/ActionBtn.jsx",
+            )
+            .unwrap();
+        let barrel = JavaScriptExtractor
+            .extract(
+                "export { ActionBtn } from './ActionBtn';",
+                "src/ui/index.js",
+            )
+            .unwrap();
+        let page = JavaScriptExtractor
+            .extract(
+                "import { ActionBtn } from './ui';\nexport function App() { return <ActionBtn />; }\n",
+                "src/App.jsx",
+            )
+            .unwrap();
+
+        let graph = ScopeGraphResolver.resolve(&[button, barrel, page]).unwrap();
+        assert!(
+            graph.edges.iter().any(|e| {
+                e.role == RefRole::Call
+                    && e.from.to_scip_string().ends_with("App().")
+                    && e.to.to_scip_string().ends_with("ui/ActionBtn/ActionBtn().")
+            }),
+            "JSX <ActionBtn /> must link through barrel index.js"
+        );
     }
 }
