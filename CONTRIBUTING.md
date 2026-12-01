@@ -56,14 +56,14 @@ These are bright lines, not style preferences. A PR that crosses one will be ask
 | `src/extract/`       | Per-language extraction. `mod.rs` is wiring; `dispatch.rs` holds the `Extractor` trait + entry points; `support.rs` holds shared helpers; `<lang>.rs` is one tree-sitter walk → defs + refs. |
 | `src/resolve/`       | The `Resolver` trait (the tier seam) + the resolvers that implement it. Read `mod.rs` for the current set.                                                                                   |
 | `src/symbol/`        | SCIP-aligned identity: `Descriptor` + `SymbolId` rendering to a stable SCIP string. Cross-file match = string equality.                                                                      |
-| `src/graph/types.rs` | The neutral fact schema: `Symbol`, `Reference`, `Edge`, `FileFacts`, `CodeGraph`, `SymbolKind`, `EdgeKind`, `Confidence`, `Provenance`, `ByteSpan`.                                          |
+| `src/graph/types.rs` | The neutral fact schema: `Symbol`, `Reference`, `Edge`, `FileFacts`, `CodeGraph`, `SymbolKind`, `RefRole`, `Confidence`, `Provenance`, `ByteSpan`. |
 | `eval/`              | The measurement harness — scores ref→def precision/recall per language and per tier (see [Validation](#validation-prove-the-number)).                                                        |
 
 ---
 
 ## Development Setup
 
-**Requirements:** Rust stable. The MSRV lives in `Cargo.toml` `rust-version` — `cli/` declares its own, higher floor. No system dependencies — tree-sitter grammars build from source via `cc`.
+**Requirements:** Rust stable. Workspace libraries require Rust `1.88` (`Cargo.toml` `rust-version`), and `cli/` requires Rust `1.95` (`cli/Cargo.toml` `rust-version`). No system dependencies — tree-sitter grammars build from source via `cc`.
 
 ```bash
 git clone https://github.com/nodedb-lab/code2graph.git
@@ -123,7 +123,7 @@ pub fn foo() -> Language {
 check("foo", super::foo());
 ```
 
-**3. Register the language** (`src/lang.rs`): add the `Foo` enum variant, the `Language::Foo => "foo"` arm in `as_str()`, and the extension dispatch `"foo" => Some(Self::Foo)`.
+**3. Register the language** (`src/lang.rs`): add `Foo` to `Language` and `Language::ALL`, map its feature in `Language::availability()`, add its extensions in `Language::extensions()` (read by `from_extension()`), add `Language::Foo => "foo"` in `as_str()`, and update `assert_availability!` and `assert_variant_in_all` in `src/lang.rs` tests.
 
 **4. Write the extractor** (`src/extract/foo.rs`): a `struct FooExtractor` implementing the `Extractor` trait. One tree-sitter walk that collects:
 

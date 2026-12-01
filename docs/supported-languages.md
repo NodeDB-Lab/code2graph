@@ -25,9 +25,7 @@ planned. One table; only languages we'll **never** support are kept out of it (s
   scored against an external SCIP oracle (rust-analyzer / scip-typescript / scip-java / …). The
   proven lane.
 - 🟢 **supported · Tier-B** — scope-aware resolution (emits scopes + bindings); not yet oracle-measured.
-- 🟣 **supported · cross-artifact** — declarative format with no scope-aware tier: Tier-A name
-  matching **plus** cross-artifact stitching (definition symbols + cross-reference edges, so a Rust
-  field stitches to a SQL table). No lexical scopes or read/write.
+- 🟣 **supported · cross-artifact** — declarative format with `ScopeGraphResolver` support and cross-artifact stitching (for example, code-to-SQL table references). SQL emits statement, subquery, and CTE scopes. HCL emits module scope and definition bindings. Neither emits `Call` or `Read`/`Write` references.
 - 🟠 **planned** — a tree-sitter grammar is believed available; adding it is the mechanical recipe.
   _(Always confirm `tree-sitter >=0.24, <0.27` compatibility first — see CONTRIBUTING.)_
 - 🔴 **blocked** — feasible in principle, but no usable/compatible grammar exists yet.
@@ -42,22 +40,22 @@ Cross-language **FFI** is a property of language _pairs_, so it lives in its own
 
 | Language        | Extensions                              | Status | Calls | Imports | Inherit | Type-ref | Read/Write | Entry-pts | Notes                                                                 |
 | --------------- | --------------------------------------- | :----: | :---: | :-----: | :-----: | :------: | :--------: | :-------: | --------------------------------------------------------------------- |
-| Rust            | `.rs`                                   |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     | traits → inherit; FFI producer                                        |
-| TypeScript      | `.ts` `.tsx`                            |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           |                                                                       |
-| JavaScript      | `.js` `.jsx` `.mjs` `.cjs`              |   🟢   |   ⤴   |    ⤴    |    ⤴    |    ⤴     |     ⤴      |           | via the TS engine; not separately oracle-scored                       |
-| Python          | `.py` `.pyi`                            |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                       |
-| Go              | `.go`                                   |   ⭐   |   ✓   |    ✓    |    —    |    ✓     |     ✓      |     ✓     | structural interfaces → no class inheritance                          |
-| Java            | `.java`                                 |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                       |
-| C               | `.c` `.h`                               |   ⭐   |   ✓   |    —    |    —    |    ✓     |     ✓      |     ✓     | no import graph                                                       |
-| C++             | `.cc` `.cpp` `.cxx` `.hh` `.hpp` `.hxx` |   ⭐   |   ✓   |    —    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                       |
-| Kotlin          | `.kt` `.kts`                            |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                       |
-| Ruby            | `.rb`                                   |   ⭐   |   ✓   |    —    |    ✓    |    —     |     ✓      |           | no type-refs / import graph                                           |
-| PHP             | `.php`                                  |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           |                                                                       |
-| Swift           | `.swift`                                |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                       |
-| C#              | `.cs`                                   |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                       |
-| Scala           | `.scala` `.sc`                          |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                       |
-| Dart            | `.dart`                                 |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           |                                                                       |
-| Solidity        | `.sol`                                  |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           |                                                                       |
+| Rust            | `.rs`                                   |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     | traits → inherit, inline `mod`, `pub use` re-exports, FFI producer |
+| TypeScript      | `.ts` `.tsx`                            |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           | barrels, `new` calls, TSX components                               |
+| JavaScript      | `.js` `.jsx` `.mjs` `.cjs`              |   🟢   |   ⤴   |    ⤴    |    ⤴    |    ⤴     |     ⤴      |           | via TS engine (barrels, `new`, JSX), not separately oracle-scored  |
+| Python          | `.py` `.pyi`                            |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     | `__init__.py` re-exports, untyped constructor typing               |
+| Go              | `.go`                                   |   ⭐   |   ✓   |    ✓    |    —    |    ✓     |     ✓      |     ✓     | `from_path` imports, structural interfaces (no class inheritance)  |
+| Java            | `.java`                                 |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                    |
+| C               | `.c` `.h`                               |   ⭐   |   ✓   |    ✓    |    —    |    ✓     |     ✓      |     ✓     | `#include` imports                                                 |
+| C++             | `.cc` `.cpp` `.cxx` `.hh` `.hpp` `.hxx` |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     | `#include` imports, `new` calls                                    |
+| Kotlin          | `.kt` `.kts`                            |   ⭐   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                    |
+| Ruby            | `.rb`                                   |   ⭐   |   ✓   |    ✓    |    ✓    |    —     |     ✓      |           | `require`/`require_relative` imports, no type-refs                 |
+| PHP             | `.php`                                  |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           | `from_path` imports                                                |
+| Swift           | `.swift`                                |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     | `from_path` imports                                                |
+| C#              | `.cs`                                   |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                    |
+| Scala           | `.scala` `.sc`                          |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |     ✓     |                                                                    |
+| Dart            | `.dart`                                 |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           |                                                                    |
+| Solidity        | `.sol`                                  |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           | `from_path` imports                                                |
 | Lua             | `.lua`                                  |   🟢   |   ✓   |    ✓    |    —    |    —     |     ✓      |           |                                                                       |
 | Luau            | `.luau`                                 |   🟢   |   ⤴   |    ⤴    |    —    |    —     |     ⤴      |           | via the Lua-family core                                               |
 | Pascal / Delphi | `.pas` `.dpr` `.dpk` `.lpr`             |   🟢   |   ✓   |    ✓    |    ✓    |    ✓     |     ✓      |           |                                                                       |
