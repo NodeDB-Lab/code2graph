@@ -144,25 +144,29 @@ fn selector_adversaries_are_rejected_without_guessing() {
             "0",
         ],
         &[
-            "code2graph",
-            "def",
-            "--id-json",
-            r#"{"version":1,"scip":"local x","file":"src/a.rs","unknown":0}"#,
-        ],
-        &[
-            "code2graph",
+            "c2g",
             "def",
             "--id-json",
             r#"{"version":1,"scip":"local x","file":"src/a.rs"}"#,
             "--kind",
             "other",
         ],
-        &["code2graph", "index", "--frozen"],
+        &["c2g", "index", "--frozen"],
     ];
 
     for args in bad {
         assert!(parse_from(args.iter().copied()).is_err(), "{args:?}");
     }
+
+    assert!(
+        parse_from([
+            "c2g",
+            "def",
+            "--id-json",
+            r#"{"version":1,"scip":"local x","file":"src/a.rs","unknown":0}"#,
+        ])
+        .is_ok()
+    );
 }
 
 #[test]
