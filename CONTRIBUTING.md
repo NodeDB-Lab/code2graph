@@ -63,7 +63,7 @@ These are bright lines, not style preferences. A PR that crosses one will be ask
 
 ## Development Setup
 
-**Requirements:** Rust stable. Workspace libraries require Rust `1.88` (`Cargo.toml` `rust-version`), and `cli/` requires Rust `1.95` (`cli/Cargo.toml` `rust-version`). No system dependencies — tree-sitter grammars build from source via `cc`.
+**Requirements:** Rust `1.95+` (`Cargo.toml` `rust-version`). No system dependencies — tree-sitter grammars build from source via `cc`.
 
 ```bash
 git clone https://github.com/nodedb-lab/code2graph.git

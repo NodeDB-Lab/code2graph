@@ -91,7 +91,7 @@ Choose the surface that owns the work you need:
 | Python binding                          | [`code2graph-rs`](https://pypi.org/project/code2graph-rs/)                       | `pip install code2graph-rs`          |
 | Node / Bun binding                      | [`@nodedb-lab/code2graph`](https://www.npmjs.com/package/@nodedb-lab/code2graph) | `npm install @nodedb-lab/code2graph` |
 
-`code2graph` and `code2graph-query` require Rust `1.88+`. `code2graph-cli` (`c2g`) requires Rust `1.95+`.
+All Rust crates require Rust `1.95+`.
 
 `code2graph-query` is optional and storage-free: it builds an owned in-memory index over a resolved graph, leaving persistence to its caller. A `CodeGraph` contains the extracted symbol definitions plus resolved edges; each edge records its source and target IDs, relationship role, confidence, provenance, and reference occurrence.
 
