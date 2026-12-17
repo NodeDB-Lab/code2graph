@@ -2,6 +2,7 @@
 
 //! Deterministic human rendering for implemented command outputs.
 
+use crate::commands::RelationDirection;
 use crate::result::{
     CacheCompletenessOutput, CacheDisposition, Freshness, ProjectOutput, SelectorOutput,
 };
@@ -28,9 +29,14 @@ pub fn render_human(output: &CommandOutput) -> String {
         CommandOutput::ModuleDeps(envelope) => {
             with_query_warning(envelope.project.as_ref(), render_module_deps(envelope))
         }
-        CommandOutput::Impact(envelope) => {
-            with_query_warning(envelope.project.as_ref(), render_impact(envelope))
-        }
+        CommandOutput::Impact(envelope) => with_query_warning(
+            envelope.project.as_ref(),
+            render_traversal(envelope, RelationDirection::Incoming),
+        ),
+        CommandOutput::Trace(envelope) => with_query_warning(
+            envelope.project.as_ref(),
+            render_traversal(envelope, RelationDirection::Outgoing),
+        ),
         CommandOutput::Cache(report) => render_cache(report),
         CommandOutput::LoadedGraph(graph) => format!(
             "loaded {} symbols and {} edges\n",
@@ -222,19 +228,26 @@ fn render_relations(envelope: &crate::OutputEnvelope<Vec<crate::RelationOutput>>
     output
 }
 
-fn render_impact(envelope: &crate::OutputEnvelope<Vec<crate::ImpactOutput>>) -> String {
+fn render_traversal(
+    envelope: &crate::OutputEnvelope<Vec<crate::ImpactOutput>>,
+    direction: RelationDirection,
+) -> String {
     let mut output = unavailable_definitions(envelope.selector.as_ref());
     output.push_str(
         &envelope
             .results
             .iter()
             .map(|row| {
+                let (from, to) = match direction {
+                    RelationDirection::Incoming => (&row.symbol, &row.parent),
+                    RelationDirection::Outgoing => (&row.parent, &row.symbol),
+                };
                 format!(
                     "seed {} depth {} {} -> {} via {}\n",
                     row.seed.to_scip_string(),
                     row.depth,
-                    row.symbol.to_scip_string(),
-                    row.parent.to_scip_string(),
+                    from.to_scip_string(),
+                    to.to_scip_string(),
                     relation_text(&row.via)
                 )
             })

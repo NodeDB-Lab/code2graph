@@ -22,7 +22,8 @@ pub mod worker;
 pub use args::{ParseOutcome, parse_from};
 pub use config::{
     DEFAULT_IMPACT_DEPTH, DEFAULT_LIMIT, DEFAULT_MAX_DEPTH, DEFAULT_MAX_FILE_BYTES,
-    DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, GlobalOptions, ResolverTier, ResourceLimits,
+    DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, GlobalOptions, RECURSIVE_TRAVERSAL_DEPTH,
+    ResolverTier, ResourceLimits,
 };
 pub use deadline::{Cancellation, Deadline, NeverCancelled};
 pub use error::{CliError, Result};

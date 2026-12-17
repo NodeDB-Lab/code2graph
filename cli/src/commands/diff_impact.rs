@@ -10,8 +10,8 @@ use std::process::Command;
 use code2graph::{ByteSpan, Confidence, EdgeKey, RefRole, SymbolId};
 use code2graph_query::{EdgeFilter, GraphRead};
 
-use super::impact::{append_seed_impact, default_impact_role};
 use super::shared::query_envelope;
+use super::traversal::{append_seed_impact, default_impact_role};
 use crate::commands::QueryCommandContext;
 use crate::result::{ImpactOutput, OutputEnvelope};
 use crate::selector::read_utf8_bounded;

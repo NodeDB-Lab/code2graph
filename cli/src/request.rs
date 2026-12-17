@@ -56,6 +56,14 @@ pub enum CommandRequest {
         role: Option<RefRole>,
         depth: u32,
     },
+    Trace {
+        selector: Selector,
+        file: Option<String>,
+        kind: Option<SymbolKind>,
+        require_unique: bool,
+        role: Option<RefRole>,
+        depth: u32,
+    },
     Usages {
         selector: Selector,
         file: Option<String>,
@@ -112,6 +120,7 @@ impl CommandRequest {
             Self::Callers { .. } => "callers",
             Self::Callees { .. } => "callees",
             Self::Impact { .. } => "impact",
+            Self::Trace { .. } => "trace",
             Self::DiffImpact { .. } => "diff-impact",
             Self::Usages { .. } => "usages",
             Self::Imports { .. } => "imports",
@@ -125,9 +134,10 @@ impl CommandRequest {
     /// `usages` deliberately keeps `None` to mean every role.
     pub fn effective_relation_role(&self) -> Option<RefRole> {
         match self {
-            Self::Callers { role, .. } | Self::Callees { role, .. } | Self::Impact { role, .. } => {
-                Some(role.unwrap_or(RefRole::Call))
-            }
+            Self::Callers { role, .. }
+            | Self::Callees { role, .. }
+            | Self::Impact { role, .. }
+            | Self::Trace { role, .. } => Some(role.unwrap_or(RefRole::Call)),
             Self::Usages { role, .. } => *role,
             _ => None,
         }

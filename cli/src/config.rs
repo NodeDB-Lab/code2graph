@@ -102,8 +102,10 @@ pub const DEFAULT_LIMIT: usize = 50;
 /// is capped to this many entries while the totals (`omitted_files`,
 /// `inventory.omitted_files`) and the rendered reason counts stay complete.
 pub const DEFAULT_MAX_OMISSIONS: usize = 256;
-/// Default reverse-reachability depth for `impact`.
+/// Default traversal depth for `impact` and `trace`.
 pub const DEFAULT_IMPACT_DEPTH: u32 = 2;
+/// Maximum depth selected by `--recursive` for graph traversal commands.
+pub const RECURSIVE_TRAVERSAL_DEPTH: u32 = 1_000;
 
 /// Resolver implementation selected for an invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
