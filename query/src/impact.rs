@@ -2,74 +2,14 @@
 
 //! Bounded, deterministic reverse-reachability impact traversal.
 
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use code2graph::SymbolId;
 
-use code2graph::{Confidence, Edge, EdgeKey, SymbolId};
+use crate::traversal::{Direction, traverse};
+use crate::{GraphIndex, GraphRead};
 
-use crate::{EdgeFilter, GraphIndex, GraphRead, order};
-
-const IMPACT_READ_PAGE_SIZE: usize = 256;
-
-/// Bounds and relationship constraints for a [`GraphIndex::impact`] traversal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImpactOptions {
-    /// Constraints applied to every traversed edge.
-    pub filter: EdgeFilter,
-    /// Maximum number of edges from the seed to a returned symbol.
-    pub max_depth: u32,
-    /// Maximum number of returned non-seed symbols.
-    pub max_nodes: usize,
-}
-
-/// One reverse-reachability result row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImpactStep {
-    /// The structurally identified symbol impacted by the seed.
-    pub symbol: SymbolId,
-    /// The next symbol on the selected path toward the seed.
-    pub parent: SymbolId,
-    /// The selected edge, for which `from == symbol` and `to == parent`.
-    pub via: Edge,
-    /// The selected path's minimum edge distance from the seed.
-    pub depth: u32,
-    /// The minimum confidence of all edges on the selected path.
-    pub path_confidence: Confidence,
-}
-
-/// The result of a bounded reverse-reachability traversal.
-///
-/// Edges are owned so the result remains valid after a database cursor advances
-/// or an in-memory index is replaced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImpactResult {
-    /// One selected path row per reachable non-seed structural identity.
-    pub steps: Vec<ImpactStep>,
-    /// Whether a matching reachable non-seed symbol was omitted by a bound.
-    pub truncated: bool,
-}
-
-struct Candidate {
-    parent: SymbolId,
-    via: Edge,
-    path_confidence: Confidence,
-}
-
-impl Candidate {
-    fn is_better_than(&self, other: &Self) -> bool {
-        self.path_confidence > other.path_confidence
-            || (self.path_confidence == other.path_confidence
-                && order::cmp_edge_keys(&self.via.key(), &other.via.key()) == Ordering::Less)
-            || (self.path_confidence == other.path_confidence
-                && order::cmp_edge_keys(&self.via.key(), &other.via.key()) == Ordering::Equal
-                && self.parent < other.parent)
-    }
-}
-
-struct FrontierStep {
-    symbol: SymbolId,
-    path_confidence: Confidence,
-}
+pub use crate::traversal::{
+    TraversalOptions as ImpactOptions, TraversalResult as ImpactResult, TraversalStep as ImpactStep,
+};
 
 /// Traverse matching incoming edges from `seed`, returning reverse-reachable
 /// callers/consumers in deterministic breadth-first order.
@@ -83,100 +23,7 @@ pub fn impact<R: GraphRead>(
     seed: &SymbolId,
     options: ImpactOptions,
 ) -> Result<ImpactResult, R::Error> {
-    let mut steps = Vec::new();
-    let mut visited = BTreeSet::new();
-    visited.insert(seed.clone());
-    let mut frontier = vec![FrontierStep {
-        symbol: seed.clone(),
-        path_confidence: Confidence::Exact,
-    }];
-    let mut depth = 0_u32;
-
-    loop {
-        let mut candidates = BTreeMap::<SymbolId, Candidate>::new();
-        for parent in &frontier {
-            let mut after: Option<EdgeKey> = None;
-            loop {
-                let page = reader.incoming(
-                    &parent.symbol,
-                    options.filter,
-                    after.as_ref(),
-                    IMPACT_READ_PAGE_SIZE,
-                )?;
-                for edge in page.items {
-                    if visited.contains(&edge.from) {
-                        continue;
-                    }
-                    let symbol = edge.from.clone();
-                    let candidate = Candidate {
-                        parent: parent.symbol.clone(),
-                        path_confidence: parent.path_confidence.min(edge.confidence),
-                        via: edge,
-                    };
-                    match candidates.get_mut(&symbol) {
-                        Some(existing) if candidate.is_better_than(existing) => {
-                            *existing = candidate
-                        }
-                        Some(_) => {}
-                        None => {
-                            candidates.insert(symbol, candidate);
-                        }
-                    }
-                }
-                let Some(next) = page.next else { break };
-                after = Some(next);
-            }
-        }
-
-        if candidates.is_empty() {
-            return Ok(ImpactResult {
-                steps,
-                truncated: false,
-            });
-        }
-
-        if depth >= options.max_depth {
-            return Ok(ImpactResult {
-                steps,
-                truncated: true,
-            });
-        }
-        let next_depth = match depth.checked_add(1) {
-            Some(next_depth) => next_depth,
-            None => {
-                return Ok(ImpactResult {
-                    steps,
-                    truncated: true,
-                });
-            }
-        };
-
-        let remaining = options.max_nodes.saturating_sub(steps.len());
-        let node_bound_omits_work = candidates.len() > remaining;
-        let mut next_frontier = Vec::with_capacity(candidates.len().min(remaining));
-        for (symbol, candidate) in candidates.into_iter().take(remaining) {
-            visited.insert(symbol.clone());
-            next_frontier.push(FrontierStep {
-                symbol: symbol.clone(),
-                path_confidence: candidate.path_confidence,
-            });
-            steps.push(ImpactStep {
-                symbol,
-                parent: candidate.parent,
-                via: candidate.via,
-                depth: next_depth,
-                path_confidence: candidate.path_confidence,
-            });
-        }
-        if node_bound_omits_work {
-            return Ok(ImpactResult {
-                steps,
-                truncated: true,
-            });
-        }
-        frontier = next_frontier;
-        depth = next_depth;
-    }
+    traverse(reader, seed, options, Direction::Incoming)
 }
 
 impl GraphIndex {
@@ -436,6 +283,27 @@ mod tests {
             impact(&FailingReader, &id("seed"), options(1, 1)),
             Err(ReadFailure)
         ));
+    }
+
+    #[test]
+    fn generic_trace_propagates_reader_failure() {
+        assert!(matches!(
+            crate::trace(&FailingReader, &id("seed"), options(1, 1)),
+            Err(ReadFailure)
+        ));
+    }
+
+    #[test]
+    fn generic_trace_matches_in_memory_across_reader_pages() {
+        let seed = id("seed");
+        let graph = index(vec![
+            edge(&seed, &id("a"), Confidence::Exact, 1),
+            edge(&seed, &id("b"), Confidence::Exact, 2),
+            edge(&seed, &id("c"), Confidence::Exact, 3),
+        ]);
+        let expected = graph.trace(&seed, options(4, 10));
+        let paged = crate::trace(&OneEdgePages(graph), &seed, options(4, 10)).unwrap();
+        assert_eq!(paged, expected);
     }
 
     #[test]

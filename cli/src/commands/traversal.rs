@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded reverse-reachability impact selector command.
+//! Bounded forward and reverse selector traversals.
 
 use std::path::Path;
 
 use code2graph::{EdgeKey, RefRole, SymbolId, SymbolKind};
-use code2graph_query::{EdgeFilter, GraphRead, ImpactOptions};
+use code2graph_query::{EdgeFilter, GraphRead, TraversalOptions};
 
 use crate::commands::QueryCommandContext;
-use crate::commands::relations::relation_output;
+use crate::commands::relations::{RelationDirection, relation_output};
 use crate::commands::shared::{query_envelope, symbol_output};
 use crate::result::{ImpactOutput, OutputEnvelope, SelectorOutput};
 use crate::{
@@ -16,21 +16,22 @@ use crate::{
     SelectorRequest, resolve_selector,
 };
 
-pub(crate) struct ImpactCommandRequest<'a> {
+pub(crate) struct TraversalCommandRequest<'a> {
     pub selector: &'a Selector,
     pub file: Option<&'a str>,
     pub kind: Option<code2graph::SymbolKind>,
     pub require_unique: bool,
     pub role: Option<RefRole>,
+    pub direction: RelationDirection,
     pub depth: u32,
     pub max_nodes: usize,
     pub min_confidence: code2graph::Confidence,
 }
 
 /// Executes a separate bounded traversal for every selected seed.
-pub(crate) fn execute_impact<R>(
+pub(crate) fn execute_traversal<R>(
     context: &QueryCommandContext<'_, R>,
-    request: ImpactCommandRequest<'_>,
+    request: TraversalCommandRequest<'_>,
 ) -> Result<OutputEnvelope<Vec<ImpactOutput>>>
 where
     R: GraphRead,
@@ -70,18 +71,24 @@ where
     // whether that seed had matching reachable work.
     for seed in &resolution.ids {
         context.deadline.check(context.cancellation)?;
-        let implicit_role = default_impact_role(context.index, seed)?;
+        let implicit_role = match request.direction {
+            RelationDirection::Incoming => default_impact_role(context.index, seed)?,
+            RelationDirection::Outgoing => Some(RefRole::Call),
+        };
         let filter = EdgeFilter {
             role: request.role.or(implicit_role),
             min_confidence: request.min_confidence,
             provenance: None,
         };
-        truncated |= append_seed_impact(
+        truncated |= append_seed_traversal(
             context.index,
             seed,
-            filter,
-            request.depth,
-            request.max_nodes,
+            request.direction,
+            TraversalOptions {
+                filter,
+                max_depth: request.depth,
+                max_nodes: request.max_nodes,
+            },
             &mut rows,
         )?;
     }
@@ -149,18 +156,38 @@ where
     R: GraphRead,
     R::Error: Into<crate::CliError>,
 {
-    let impact = code2graph_query::impact(
+    append_seed_traversal(
         index,
         seed,
-        ImpactOptions {
+        RelationDirection::Incoming,
+        TraversalOptions {
             filter,
             max_depth,
-            max_nodes: global_max_nodes.saturating_sub(rows.len()),
+            max_nodes: global_max_nodes,
         },
+        rows,
     )
+}
+
+fn append_seed_traversal<R>(
+    index: &R,
+    seed: &SymbolId,
+    direction: RelationDirection,
+    mut options: TraversalOptions,
+    rows: &mut Vec<(ImpactOutput, EdgeKey)>,
+) -> Result<bool>
+where
+    R: GraphRead,
+    R::Error: Into<crate::CliError>,
+{
+    options.max_nodes = options.max_nodes.saturating_sub(rows.len());
+    let traversal = match direction {
+        RelationDirection::Incoming => code2graph_query::impact(index, seed, options),
+        RelationDirection::Outgoing => code2graph_query::trace(index, seed, options),
+    }
     .map_err(Into::into)?;
-    let truncated = impact.truncated;
-    rows.extend(impact.steps.into_iter().map(|step| {
+    let truncated = traversal.truncated;
+    rows.extend(traversal.steps.into_iter().map(|step| {
         let key = step.via.key();
         (
             ImpactOutput {

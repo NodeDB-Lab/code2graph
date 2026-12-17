@@ -53,6 +53,7 @@ fn finish_success(json: bool, output: CommandOutput) -> ProcessExitCode {
             CommandOutput::Callees(envelope) => serde_json::to_string(envelope),
             CommandOutput::Usages(envelope) => serde_json::to_string(envelope),
             CommandOutput::Impact(envelope) => serde_json::to_string(envelope),
+            CommandOutput::Trace(envelope) => serde_json::to_string(envelope),
             CommandOutput::Imports(envelope) => serde_json::to_string(envelope),
             CommandOutput::References(envelope) => serde_json::to_string(envelope),
             CommandOutput::ModuleDeps(envelope) => serde_json::to_string(envelope),

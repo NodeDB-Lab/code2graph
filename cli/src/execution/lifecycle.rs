@@ -9,11 +9,11 @@ use crate::cache::{
     PackageFingerprint, ResolverCacheTier,
 };
 use crate::commands::{
-    DefinitionCommandRequest, DiffImpactCommandRequest, ImpactCommandRequest,
-    ImportsCommandRequest, ModuleDepsCommandRequest, QueryCommandContext, ReferencesCommandRequest,
-    RelationCommandRequest, RelationDirection, SymbolsCommandRequest, execute_definition,
-    execute_diff_impact, execute_impact, execute_imports, execute_module_deps, execute_references,
-    execute_relations, execute_symbols,
+    DefinitionCommandRequest, DiffImpactCommandRequest, ImportsCommandRequest,
+    ModuleDepsCommandRequest, QueryCommandContext, ReferencesCommandRequest,
+    RelationCommandRequest, RelationDirection, SymbolsCommandRequest, TraversalCommandRequest,
+    execute_definition, execute_diff_impact, execute_imports, execute_module_deps,
+    execute_references, execute_relations, execute_symbols, execute_traversal,
 };
 use crate::inventory::{
     MaterializedCandidate, OmissionImpact, discover_sources_checked, materialize_candidate_checked,
@@ -44,6 +44,7 @@ pub enum CommandOutput {
     Callees(OutputEnvelope<Vec<crate::RelationOutput>>),
     Usages(OutputEnvelope<Vec<crate::RelationOutput>>),
     Impact(OutputEnvelope<Vec<crate::ImpactOutput>>),
+    Trace(OutputEnvelope<Vec<crate::ImpactOutput>>),
     Imports(OutputEnvelope<Vec<crate::RelationOutput>>),
     References(OutputEnvelope<Vec<crate::ReferenceOutput>>),
     ModuleDeps(OutputEnvelope<Vec<crate::ModuleDependencyOutput>>),
@@ -392,19 +393,44 @@ pub fn execute(request: CliRequest, context: &ExecutionContext<'_>) -> Result<Co
             require_unique,
             role,
             depth,
-        } => execute_impact_query(
+        } => execute_traversal_query(
             request,
             context,
-            ImpactCommandRequest {
+            TraversalCommandRequest {
                 selector: &selector,
                 file: file.as_deref(),
                 kind,
                 require_unique,
                 role,
+                direction: RelationDirection::Incoming,
                 depth,
                 max_nodes: result_limit,
                 min_confidence,
             },
+            CommandOutput::Impact,
+        ),
+        CommandRequest::Trace {
+            selector,
+            file,
+            kind,
+            require_unique,
+            role,
+            depth,
+        } => execute_traversal_query(
+            request,
+            context,
+            TraversalCommandRequest {
+                selector: &selector,
+                file: file.as_deref(),
+                kind,
+                require_unique,
+                role,
+                direction: RelationDirection::Outgoing,
+                depth,
+                max_nodes: result_limit,
+                min_confidence,
+            },
+            CommandOutput::Trace,
         ),
         CommandRequest::DiffImpact { base, role, depth } => execute_diff_impact_query(
             request,
@@ -1023,13 +1049,14 @@ fn execute_relations_query(
     })
 }
 
-fn execute_impact_query(
+fn execute_traversal_query(
     request: CliRequest,
     execution: &ExecutionContext<'_>,
-    command: ImpactCommandRequest<'_>,
+    command: TraversalCommandRequest<'_>,
+    output: fn(OutputEnvelope<Vec<crate::ImpactOutput>>) -> CommandOutput,
 ) -> Result<CommandOutput> {
     execute_query_backend(request, execution, |context| {
-        execute_impact(context, command).map(CommandOutput::Impact)
+        execute_traversal(context, command).map(output)
     })
 }
 
