@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import shutil
+import tomllib
 from pathlib import Path
 
 DEV_VERSION = "0.0.0"
@@ -43,15 +44,18 @@ def replace(path: Path, old: str, new: str, expected: int) -> None:
 
 
 def check_template(root: Path) -> None:
-    source = (root / "Cargo.toml").read_text(encoding="utf-8")
-    if source.count(f'version = "{DEV_VERSION}"') != 1:
+    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    if cargo.get("workspace", {}).get("package", {}).get("version") != DEV_VERSION:
         raise ValueError("Cargo.toml: workspace version must be the development sentinel")
     for relative, count in EXACT_FILES.items():
         if (root / relative).read_text(encoding="utf-8").count(f'version = "={DEV_VERSION}"') != count:
             raise ValueError(f"{relative}: exact internal dependency template drift")
-    for relative in ("bindings/python/pyproject.toml", "bindings/node/package.json"):
-        if f'"{DEV_VERSION}"' not in (root / relative).read_text(encoding="utf-8"):
-            raise ValueError(f"{relative}: version must be the development sentinel")
+    pyproject = tomllib.loads((root / "bindings/python/pyproject.toml").read_text(encoding="utf-8"))
+    if pyproject.get("project", {}).get("version") != DEV_VERSION:
+        raise ValueError("bindings/python/pyproject.toml: version must be the development sentinel")
+    package = json.loads((root / "bindings/node/package.json").read_text(encoding="utf-8"))
+    if package.get("version") != DEV_VERSION:
+        raise ValueError("bindings/node/package.json: version must be the development sentinel")
 
 
 def stamp(root: Path, release: str) -> None:
@@ -76,10 +80,11 @@ def stamp(root: Path, release: str) -> None:
 
 def verify(root: Path, release: str) -> None:
     release = version(release)
-    if (root / "Cargo.toml").read_text(encoding="utf-8").count(f'version = "{release}"') != 1:
+    cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    if cargo.get("workspace", {}).get("package", {}).get("version") != release:
         raise ValueError("Cargo.toml: stamped workspace version verification failed")
-    pyproject = (root / "bindings/python/pyproject.toml").read_text(encoding="utf-8")
-    if pyproject.count(f'version = "{pep440(release)}"') != 1:
+    pyproject = tomllib.loads((root / "bindings/python/pyproject.toml").read_text(encoding="utf-8"))
+    if pyproject.get("project", {}).get("version") != pep440(release):
         raise ValueError("bindings/python/pyproject.toml: stamped version verification failed")
     package = json.loads((root / "bindings/node/package.json").read_text(encoding="utf-8"))
     if package.get("version") != release:

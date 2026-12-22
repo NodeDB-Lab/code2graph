@@ -76,6 +76,13 @@ class VersionContractTests(unittest.TestCase):
             self.assertEqual(json.loads((destination / "bindings/node/package.json").read_text())["version"], "0.0.0-beta.0")
             self.assertEqual(json.loads((source / "bindings/node/package.json").read_text())["version"], "0.0.0")
 
+    def test_stamping_version_matching_dependency_version_succeeds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            destination = Path(temporary) / "stamped"
+            shutil.copytree(ROOT, destination, ignore=shutil.ignore_patterns(".git", "target", "node_modules"))
+            version_contract.stamp(destination, "0.2.0")
+            version_contract.verify(destination, "0.2.0")
+
 
 class ManifestTests(unittest.TestCase):
     VERSION = "1.2.3-rc.0"
