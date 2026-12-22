@@ -47,8 +47,8 @@ test("npm package allowlist ships only Pi runtime resources", () => {
   );
   const semverMatch = String(manifest).match(/^\^?(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$/);
   assert(semverMatch, `expected valid @nodedb-lab/code2graph version, got ${manifest}`);
-  const [, major, minor, , label, prerelease] = semverMatch;
-  const supported = Number(major) > 0 || Number(minor) >= 1 || (label === "beta" && Number(prerelease) >= 7) || label === "rc";
-  assert(supported, `requires lossless SymbolId support, got ${manifest}`);
+  const [, major, minor, , label] = semverMatch;
+  const supported = Number(major) > 0 || Number(minor) > 2 || (Number(minor) === 2 && label === undefined);
+  assert(supported, `requires GraphIndex.trace support (>= 0.2.0), got ${manifest}`);
   assert(!String(manifest).match(/file:|link:|workspace:|\//));
 });

@@ -53,7 +53,7 @@
     "pack:check": "npm pack --dry-run --json"
   },
   "dependencies": {
-    "@nodedb-lab/code2graph": "0.1.1",
+    "@nodedb-lab/code2graph": "0.2.0",
     "ignore": "^7.0.5",
     "typebox": "^1.0.0"
   },
