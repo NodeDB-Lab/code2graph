@@ -111,7 +111,18 @@ c2g index .
 c2g symbols helper
 c2g callers helper
 c2g impact helper --depth 3
+c2g trace main --recursive --limit 500
 ```
+
+`impact` follows incoming relationships to find affected callers and consumers;
+`trace` follows outgoing calls from an entrypoint. Both default to two edges of
+depth. Use `--depth N` to choose a depth, or `--recursive` to follow paths up to
+1,000 edges deep; the two options cannot be combined. Traversals also stop at the
+command-wide `--limit` (50 results by default). Raise it when exploring a larger
+graph and check `truncated` in JSON output, or the truncation notice in human
+output, to see whether either bound omitted reachable symbols. Cycles do not
+repeat symbols, and ambiguous selectors are traversed separately. As with
+`callees`, `trace` follows calls by default; use `--role` for other relationships.
 
 By default, the CLI rejects an incomplete index. `--allow-partial` permits publishing and querying a partial source set. Inspect reported omissions before relying on partial results. Each reported omission list caps at 256 entries. Project metadata and index results retain full totals in `omitted_files` and `omission_reasons`, and mark capped lists with `omissions_truncated`. Status inventory retains full totals in `inventory.omitted_files` and `inventory.omission_reasons`.
 

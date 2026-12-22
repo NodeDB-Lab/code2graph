@@ -319,12 +319,14 @@ pub struct RelationOutput {
     pub occurrence: OccurrenceOutput,
 }
 
-/// One bounded reverse-reachability row returned by `impact`.
+/// One bounded traversal row returned by `impact` or `trace`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImpactOutput {
     /// The selected structural identity whose independent traversal produced this row.
     pub seed: SymbolId,
     pub symbol: SymbolId,
+    /// The preceding symbol on the path from the seed. The edge points from
+    /// `symbol` to `parent` for impact, and from `parent` to `symbol` for trace.
     pub parent: SymbolId,
     pub depth: u32,
     pub path_confidence: ConfidenceOutput,

@@ -11,13 +11,13 @@ use crate::{Cancellation, CliError, Deadline, LoadedGraph, Selector};
 
 mod definition;
 mod diff_impact;
-mod impact;
 mod imports;
 mod module_deps;
 mod references;
 mod relations;
 mod shared;
 mod symbols;
+mod traversal;
 
 pub(crate) struct QueryCommandContext<'a, G: GraphRead + ?Sized = GraphIndex> {
     pub loaded: &'a LoadedGraph,
@@ -94,7 +94,6 @@ pub(crate) struct DefinitionCommandRequest<'a> {
 
 pub(crate) use definition::execute_definition;
 pub(crate) use diff_impact::{DiffImpactCommandRequest, execute_diff_impact};
-pub(crate) use impact::{ImpactCommandRequest, execute_impact};
 pub(crate) use imports::{ImportsCommandRequest, execute_imports};
 pub(crate) use module_deps::{ModuleDepsCommandRequest, execute_module_deps};
 pub(crate) use references::{ReferencesCommandRequest, execute_references};
@@ -102,3 +101,4 @@ pub(crate) use relations::{
     RelationCommandRequest, RelationDirection, execute_relations, relation_output,
 };
 pub(crate) use symbols::execute_symbols;
+pub(crate) use traversal::{TraversalCommandRequest, execute_traversal};

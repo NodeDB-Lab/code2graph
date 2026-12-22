@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::config::{
     DEFAULT_IMPACT_DEPTH, DEFAULT_LIMIT, DEFAULT_MAX_DEPTH, DEFAULT_MAX_FILE_BYTES,
-    DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, GlobalOptions, ResolverTier, ResourceLimits,
+    DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, GlobalOptions, RECURSIVE_TRAVERSAL_DEPTH,
+    ResolverTier, ResourceLimits,
 };
 use crate::error::CliError;
 use crate::request::{CacheOp, CliRequest, CommandRequest, Selector, SourcePosition};
@@ -128,7 +129,10 @@ enum RawCommand {
     Def(SelectorCommand),
     Callers(RelationCommand),
     Callees(RelationCommand),
-    Impact(ImpactCommand),
+    /// Find callers and consumers transitively.
+    Impact(TraversalCommand),
+    /// Follow outgoing calls transitively from a selected symbol.
+    Trace(TraversalCommand),
     #[command(name = "diff-impact")]
     DiffImpact(DiffImpactCommand),
     Usages(RelationCommand),
@@ -214,7 +218,7 @@ struct RelationCommand {
 }
 
 #[derive(Args)]
-struct ImpactCommand {
+struct TraversalCommand {
     #[command(flatten)]
     selector: SelectorArgs,
     #[arg(long)]
@@ -225,8 +229,12 @@ struct ImpactCommand {
     require_unique: bool,
     #[arg(long, value_parser = parse_role)]
     role: Option<RefRole>,
+    /// Maximum number of edges from the selected symbol.
     #[arg(long, default_value_t = DEFAULT_IMPACT_DEPTH)]
     depth: u32,
+    /// Follow paths up to 1,000 edges deep; --limit still bounds results.
+    #[arg(long, conflicts_with = "depth")]
+    recursive: bool,
 }
 
 #[derive(Args)]
@@ -344,18 +352,28 @@ impl RawCli {
                     }
                 })?
             }
-            RawCommand::Impact(value) => {
-                let selector = selector(value.selector)?;
-                validate_narrowing_filters(&selector, &value.file, &value.kind)?;
-                CommandRequest::Impact {
+            RawCommand::Impact(value) => traversal_command(
+                value,
+                |selector, file, kind, require_unique, role, depth| CommandRequest::Impact {
                     selector,
-                    file: value.file,
-                    kind: value.kind,
-                    require_unique: value.require_unique,
-                    role: value.role,
-                    depth: value.depth,
-                }
-            }
+                    file,
+                    kind,
+                    require_unique,
+                    role,
+                    depth,
+                },
+            )?,
+            RawCommand::Trace(value) => traversal_command(
+                value,
+                |selector, file, kind, require_unique, role, depth| CommandRequest::Trace {
+                    selector,
+                    file,
+                    kind,
+                    require_unique,
+                    role,
+                    depth,
+                },
+            )?,
             RawCommand::DiffImpact(value) => CommandRequest::DiffImpact {
                 base: value.base,
                 role: value.role,
@@ -408,6 +426,34 @@ where
         value.role,
     ))
 }
+
+fn traversal_command<F>(value: TraversalCommand, build: F) -> Result<CommandRequest, CliError>
+where
+    F: FnOnce(
+        Selector,
+        Option<String>,
+        Option<SymbolKind>,
+        bool,
+        Option<RefRole>,
+        u32,
+    ) -> CommandRequest,
+{
+    let selector = selector(value.selector)?;
+    validate_narrowing_filters(&selector, &value.file, &value.kind)?;
+    Ok(build(
+        selector,
+        value.file,
+        value.kind,
+        value.require_unique,
+        value.role,
+        if value.recursive {
+            RECURSIVE_TRAVERSAL_DEPTH
+        } else {
+            value.depth
+        },
+    ))
+}
+
 fn selector(value: SelectorArgs) -> Result<Selector, CliError> {
     if let Some(name) = value.name {
         Ok(Selector::Name(name))
