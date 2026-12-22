@@ -18,6 +18,11 @@ function legacyImpact(seed: SymbolId, maxDepth: number, limit: number, role?: st
   for (let depth = 1; depth <= maxDepth && frontier.length && rows.length < limit; depth++) { const next: SymbolId[] = []; for (const current of frontier) for (const item of legacyIncoming(current, role)) if (!seen.has(canonicalId(item.from))) { seen.add(canonicalId(item.from)); next.push(item.from); rows.push([canonicalId(item.from), depth]); if (rows.length === limit) break; } frontier = next; }
   return rows;
 }
+function legacyTrace(seed: SymbolId, maxDepth: number, limit: number, role?: string) {
+  const seen = new Set([canonicalId(seed)]), rows: Array<[string, number]> = []; let frontier = [seed];
+  for (let depth = 1; depth <= maxDepth && frontier.length && rows.length < limit; depth++) { const next: SymbolId[] = []; for (const current of frontier) for (const item of legacyOutgoing(current, role)) if (!seen.has(canonicalId(item.to))) { seen.add(canonicalId(item.to)); next.push(item.to); rows.push([canonicalId(item.to), depth]); if (rows.length === limit) break; } frontier = next; }
+  return rows;
+}
 test("native GraphIndex matches the test-only legacy oracle across structural identities and traversal bounds", t => {
   let NativeGraphIndex: ReturnType<typeof getNative>["GraphIndex"];
   try { NativeGraphIndex = getNative().GraphIndex; } catch { t.skip("requires a built or published native binding; lifecycle tests inject a test native module"); return; }
@@ -29,4 +34,7 @@ test("native GraphIndex matches the test-only legacy oracle across structural id
   assert.deepEqual(native.impact(a, 3, graph.edges.length, "Call", "Heuristic").steps.map(item => [canonicalId(item.symbol), item.depth]), legacyImpact(a, 3, graph.edges.length, "Call"));
   assert.equal(native.impact(a, 1, graph.edges.length, "Call", "Heuristic").truncated, true, "depth bounds report omitted diamond descendants");
   assert.equal(native.impact(a, 3, 1, "Call", "Heuristic").truncated, true, "node bounds report omitted nodes");
+  assert.deepEqual(native.trace(d, 3, graph.edges.length, "Call", "Heuristic").steps.map(item => [canonicalId(item.symbol), item.depth]), legacyTrace(d, 3, graph.edges.length, "Call"));
+  assert.equal(native.trace(d, 1, graph.edges.length, "Call", "Heuristic").truncated, true, "depth bounds report omitted forward descendants");
+  assert.equal(native.trace(d, 3, 1, "Call", "Heuristic").truncated, true, "node bounds report omitted forward nodes");
 });

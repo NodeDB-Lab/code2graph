@@ -81,6 +81,9 @@ export interface ImpactResult {
   truncated: boolean
 }
 
+export type TraversalStep = ImpactStep
+export type TraversalResult = ImpactResult
+
 /** An owned, storage-free index over a resolved graph. */
 export declare class GraphIndex {
   /** Construct an index from a lossless `CodeGraph` serde object. */
@@ -97,6 +100,8 @@ export declare class GraphIndex {
   outgoing(id: SymbolId, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): Edge[]
   /** Return bounded reverse-reachability rows and whether a bound omitted a match. */
   impact(id: SymbolId, maxDepth: number, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): ImpactResult
+  /** Return bounded forward-reachability rows and whether a bound omitted a match. */
+  trace(id: SymbolId, maxDepth: number, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): TraversalResult
 }
 
 export interface QueryBindingRuleInput {

@@ -14,4 +14,4 @@ pub use error::{QueryError, Result};
 pub use impact::{ImpactOptions, ImpactResult, ImpactStep, impact};
 pub use index::{EdgeFilter, GraphIndex};
 pub use read::{GraphPage, GraphRead};
-pub use traversal::{TraversalOptions, TraversalResult, TraversalStep, trace};
+pub use traversal::{TraversalOptions, TraversalResult, TraversalStep, TraversalTruncation, trace};

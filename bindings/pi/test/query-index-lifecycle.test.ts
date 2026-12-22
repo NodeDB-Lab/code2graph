@@ -21,6 +21,7 @@ function fixtureNative(constructions: { value: number }): Native {
       incoming() { return []; }
       outgoing() { return []; }
       impact() { return { steps: [], truncated: false }; }
+      trace() { return { steps: [], truncated: false }; }
     },
   };
 }

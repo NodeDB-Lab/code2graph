@@ -38,16 +38,43 @@ pub struct TraversalStep {
     pub path_confidence: Confidence,
 }
 
+/// Which traversal bound omitted reachable non-seed symbols, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TraversalTruncation {
+    /// A reachable non-seed symbol was omitted because `max_depth` was reached.
+    pub depth: bool,
+    /// A reachable non-seed symbol was omitted because `max_nodes` was reached.
+    pub limit: bool,
+}
+
+impl TraversalTruncation {
+    /// Whether either traversal bound omitted a reachable non-seed symbol.
+    pub const fn any(self) -> bool {
+        self.depth || self.limit
+    }
+
+    /// Combines two truncation records by logical OR.
+    pub const fn merge(self, other: Self) -> Self {
+        Self {
+            depth: self.depth || other.depth,
+            limit: self.limit || other.limit,
+        }
+    }
+}
+
 /// The result of a bounded traversal.
 ///
 /// Edges are owned so the result remains valid after a database cursor advances
 /// or an in-memory index is replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TraversalResult {
     /// One selected path row per reachable non-seed structural identity.
     pub steps: Vec<TraversalStep>,
     /// Whether a matching reachable non-seed symbol was omitted by a bound.
     pub truncated: bool,
+    /// Which traversal bound(s) omitted reachable non-seed symbols.
+    pub truncation: TraversalTruncation,
 }
 
 #[derive(Clone, Copy)]
@@ -64,12 +91,15 @@ struct Candidate {
 
 impl Candidate {
     fn is_better_than(&self, other: &Self) -> bool {
-        self.path_confidence > other.path_confidence
-            || (self.path_confidence == other.path_confidence
-                && order::cmp_edge_keys(&self.via.key(), &other.via.key()) == Ordering::Less)
-            || (self.path_confidence == other.path_confidence
-                && order::cmp_edge_keys(&self.via.key(), &other.via.key()) == Ordering::Equal
-                && self.parent < other.parent)
+        match self.path_confidence.cmp(&other.path_confidence) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => match order::cmp_edge_keys(&self.via.key(), &other.via.key()) {
+                Ordering::Less => true,
+                Ordering::Greater => false,
+                Ordering::Equal => self.parent < other.parent,
+            },
+        }
     }
 }
 
@@ -144,9 +174,14 @@ pub(crate) fn traverse<R: GraphRead>(
                         continue;
                     }
                     if depth >= options.max_depth || remaining == 0 {
+                        let truncation = TraversalTruncation {
+                            depth: depth >= options.max_depth,
+                            limit: remaining == 0,
+                        };
                         return Ok(TraversalResult {
                             steps,
                             truncated: true,
+                            truncation,
                         });
                     }
                     let symbol = symbol.clone();
@@ -183,14 +218,11 @@ pub(crate) fn traverse<R: GraphRead>(
             return Ok(TraversalResult {
                 steps,
                 truncated: false,
+                truncation: TraversalTruncation::default(),
             });
         }
-        let Some(next_depth) = depth.checked_add(1) else {
-            return Ok(TraversalResult {
-                steps,
-                truncated: true,
-            });
-        };
+        // `depth < options.max_depth <= u32::MAX` holds whenever a candidate was inserted.
+        let next_depth = depth + 1;
 
         let mut next_frontier = Vec::with_capacity(candidates.len());
         for (symbol, candidate) in candidates {
@@ -211,6 +243,10 @@ pub(crate) fn traverse<R: GraphRead>(
             return Ok(TraversalResult {
                 steps,
                 truncated: true,
+                truncation: TraversalTruncation {
+                    depth: false,
+                    limit: true,
+                },
             });
         }
         frontier = next_frontier;

@@ -254,7 +254,19 @@ fn render_traversal(
             .collect::<String>(),
     );
     if envelope.truncated {
-        output.push_str("truncated: traversal bound omitted reachable results\n");
+        let line = match envelope.truncation_detail {
+            Some(detail) if detail.depth && detail.limit => {
+                "truncated: traversal bound omitted reachable results (depth and result limits reached)\n"
+            }
+            Some(detail) if detail.limit => {
+                "truncated: traversal bound omitted reachable results (result limit reached; pass --limit to show more)\n"
+            }
+            Some(detail) if detail.depth => {
+                "truncated: traversal bound omitted reachable results (depth limit reached; pass --depth or --recursive to go deeper)\n"
+            }
+            _ => "truncated: traversal bound omitted reachable results\n",
+        };
+        output.push_str(line);
     }
     output
 }

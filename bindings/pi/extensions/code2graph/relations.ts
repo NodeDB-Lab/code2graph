@@ -29,25 +29,41 @@ export function edgesForSymbols(result: ScanResult, symbols: SymbolFact[], direc
   return [...edges.values()];
 }
 export function edgePreview(edge:EdgeFact,result:ScanResult,direction:"callers"|"callees"){const id=direction==="callers"?edge.from:edge.to;const symbol=result.indexes.symbolByKey.get(canonicalId(id));return{role:edge.role,confidence:edge.confidence,provenance:edge.provenance,occurrence:edge.occ,other:symbol?symbolPreview(symbol):null};}
-export interface ReverseImpactRow { depth: number; via: EdgeFact; symbol: SymbolFact | null }
-export interface ReverseImpactResult { rows: ReverseImpactRow[]; truncated: boolean }
-/** Aggregate independently native-computed reverse-impact results; TypeScript never walks edges. */
-export function reverseImpact(result: ScanResult, targets: SymbolFact[], role: string | undefined, maxDepth: number, limit: number): ReverseImpactResult {
-  const canonical = canonicalRole(role), seen = new Set(targets.map(symbol => canonicalId(symbol.id))), rows: ReverseImpactRow[] = [];
+export interface TraversalRow { depth: number; via: EdgeFact; symbol: SymbolFact | null }
+export interface TraversalResult { rows: TraversalRow[]; truncated: boolean }
+export type ReverseImpactRow = TraversalRow;
+export type ReverseImpactResult = TraversalResult;
+function traverseTargets(result: ScanResult, targets: SymbolFact[], direction: "impact" | "trace", role: string | undefined, maxDepth: number, limit: number): TraversalResult {
+  const canonical = canonicalRole(role), seen = new Set(targets.map(symbol => canonicalId(symbol.id))), rows: TraversalRow[] = [];
   let truncated = false;
-  for (let targetIndex = 0; targetIndex < targets.length; targetIndex++) {
+  for (const target of targets) {
     const remaining = limit - rows.length;
-    if (remaining <= 0) return { rows, truncated: true };
-    const impact = result.queryIndex.impact(targets[targetIndex].id, maxDepth, remaining, canonical, "Heuristic");
-    truncated ||= impact.truncated;
-    for (const step of impact.steps) {
+    // Request enough native steps to skip already-seen symbols without under-filling `rows`
+    // or falsely reporting truncation when later targets have no unseen reachable nodes.
+    const requestLimit = Math.max(1, Math.min(0xffff_ffff, (remaining > 0 ? remaining : 1) + seen.size));
+    const traversal = direction === "impact"
+      ? result.queryIndex.impact(target.id, maxDepth, requestLimit, canonical, "Heuristic")
+      : result.queryIndex.trace(target.id, maxDepth, requestLimit, canonical, "Heuristic");
+    if (traversal.truncated) truncated = true;
+    for (const step of traversal.steps) {
       const key = canonicalId(step.symbol);
       if (seen.has(key)) continue;
+      if (rows.length >= limit) {
+        truncated = true;
+        break;
+      }
       seen.add(key);
       rows.push({ depth: step.depth, via: step.via, symbol: result.indexes.symbolByKey.get(key) ?? null });
-      if (rows.length === limit) break;
     }
-    if (rows.length === limit && targetIndex + 1 < targets.length) return { rows, truncated: true };
+    if (rows.length >= limit && truncated) break;
   }
   return { rows, truncated };
+}
+/** Aggregate independently native-computed reverse-impact results; TypeScript never walks edges. */
+export function reverseImpact(result: ScanResult, targets: SymbolFact[], role: string | undefined, maxDepth: number, limit: number): TraversalResult {
+  return traverseTargets(result, targets, "impact", role, maxDepth, limit);
+}
+/** Aggregate independently native-computed forward-trace results; TypeScript never walks edges. */
+export function forwardTrace(result: ScanResult, targets: SymbolFact[], role: string | undefined, maxDepth: number, limit: number): TraversalResult {
+  return traverseTargets(result, targets, "trace", role, maxDepth, limit);
 }

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Command;
 
 use code2graph::{ByteSpan, Confidence, EdgeKey, RefRole, SymbolId};
-use code2graph_query::{EdgeFilter, GraphRead};
+use code2graph_query::{EdgeFilter, GraphRead, TraversalTruncation};
 
 use super::shared::query_envelope;
 use super::traversal::{append_seed_impact, default_impact_role};
@@ -108,7 +108,7 @@ where
     }
 
     let mut rows: Vec<(ImpactOutput, EdgeKey)> = Vec::new();
-    let mut truncated = false;
+    let mut truncation = TraversalTruncation::default();
     for seed in &seeds {
         context.deadline.check(context.cancellation)?;
         let implicit_role = default_impact_role(context.index, seed)?;
@@ -117,14 +117,14 @@ where
             min_confidence: request.min_confidence,
             provenance: None,
         };
-        truncated |= append_seed_impact(
+        truncation = truncation.merge(append_seed_impact(
             context.index,
             seed,
             filter,
             request.depth,
             request.max_nodes,
             &mut rows,
-        )?;
+        )?);
     }
     rows.sort_by(|(left, left_edge), (right, right_edge)| {
         (&left.seed, left.depth, &left.symbol, left_edge).cmp(&(
@@ -139,7 +139,8 @@ where
     let mut envelope = query_envelope(context.loaded, results);
     envelope.total = total;
     envelope.returned = envelope.results.len();
-    envelope.truncated = truncated;
+    envelope.truncated = truncation.any();
+    envelope.truncation_detail = truncation.any().then_some(truncation);
     Ok(envelope)
 }
 

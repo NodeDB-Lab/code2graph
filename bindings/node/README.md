@@ -88,11 +88,12 @@ index.idsWithScip(symbolId.scip); // plural: SCIP display strings can collide
 index.incoming(symbolId, 50, "Call", "Scoped", "ScopeGraph");
 index.outgoing(symbolId, 50);
 index.impact(symbolId, 3, 100, "Call", "Scoped", "ScopeGraph");
+index.trace(symbolId, 3, 100, "Call", "Scoped", "ScopeGraph");
 ```
 
-`symbol`, `incoming`, `outgoing`, and `impact` require a lossless ID object, never a bare SCIP string. A global ID is `{ version: 1, scip, lang }`; a local ID is `{ version: 1, scip, file }`. `idsWithScip` is deliberately plural because global IDs with different `lang` coordinates and local IDs with different `file` coordinates can render to the same SCIP string. Edges may also name endpoint-only IDs, which are traversable but return `null` from `symbol`.
+`symbol`, `incoming`, `outgoing`, `impact`, and `trace` require a lossless ID object, never a bare SCIP string. A global ID is `{ version: 1, scip, lang }`; a local ID is `{ version: 1, scip, file }`. `idsWithScip` is deliberately plural because global IDs with different `lang` coordinates and local IDs with different `file` coordinates can render to the same SCIP string. Edges may also name endpoint-only IDs, which are traversable but return `null` from `symbol`.
 
-`incoming`, `outgoing`, and `impact` apply every supplied exact filter. `role` is `Call`, `IsImplementation`, `Import`, `ModuleRef`, `TypeRef`, `Read`, or `Write`. `minConfidence` is `Heuristic`, `NameOnly`, `Scoped`, or `Exact`. `provenance` is `SymbolTable`, `ScopeGraph`, `FfiBridge`, `Conformance`, `LocalType`, `NormalizedName`, `External`, or `CrossArtifact`. Omitted filters allow every role and provenance and set the minimum confidence to `Heuristic`. `limit` must be a positive `u32`, and query output order is deterministic. `impact` traverses incoming edges, excludes the seed, terminates cycles, and returns `{ steps, truncated }`. `truncated` is true only when the requested depth or node limit omitted a matching reachable ID. No `visited` field is returned.
+`incoming`, `outgoing`, `impact`, and `trace` apply every supplied exact filter. `role` is `Call`, `IsImplementation`, `Import`, `ModuleRef`, `TypeRef`, `Read`, or `Write`. `minConfidence` is `Heuristic`, `NameOnly`, `Scoped`, or `Exact`. `provenance` is `SymbolTable`, `ScopeGraph`, `FfiBridge`, `Conformance`, `LocalType`, `NormalizedName`, `External`, or `CrossArtifact`. Omitted filters allow every role and provenance and set the minimum confidence to `Heuristic`. `limit` must be a positive `u32`, and query output order is deterministic. `impact` traverses incoming edges and `trace` traverses outgoing edges; both exclude the seed, terminate cycles, and return `{ steps, truncated }`. `truncated` is true only when the requested depth or node limit omitted a matching reachable ID. No `visited` field is returned.
 
 `npm test` runs both the loader hardening check and the executable GraphIndex fixture coverage.
 

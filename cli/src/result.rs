@@ -842,7 +842,7 @@ pub struct SelectorOutput {
 }
 
 /// Versioned output shared by every command-specific owned result record.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, Serialize, Deserialize)]
 pub struct OutputEnvelope<T> {
     pub schema_version: u32,
     pub status: OutputStatus,
@@ -853,7 +853,24 @@ pub struct OutputEnvelope<T> {
     pub returned: usize,
     pub total: usize,
     pub truncated: bool,
+    /// Non-wire hint used only by human output rendering; excluded from JSON
+    /// serialization and `PartialEq` so serialized round-trips stay symmetric.
+    #[serde(skip)]
+    pub(crate) truncation_detail: Option<code2graph_query::TraversalTruncation>,
     pub results: T,
+}
+
+impl<T: PartialEq> PartialEq for OutputEnvelope<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.schema_version == other.schema_version
+            && self.status == other.status
+            && self.project == other.project
+            && self.selector == other.selector
+            && self.returned == other.returned
+            && self.total == other.total
+            && self.truncated == other.truncated
+            && self.results == other.results
+    }
 }
 
 impl<T> OutputEnvelope<T> {
@@ -868,6 +885,7 @@ impl<T> OutputEnvelope<T> {
             returned: 0,
             total: 0,
             truncated: false,
+            truncation_detail: None,
             results,
         }
     }

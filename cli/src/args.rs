@@ -232,9 +232,14 @@ struct TraversalCommand {
     /// Maximum number of edges from the selected symbol.
     #[arg(long, default_value_t = DEFAULT_IMPACT_DEPTH)]
     depth: u32,
-    /// Follow paths up to 1,000 edges deep; --limit still bounds results.
-    #[arg(long, conflicts_with = "depth")]
+    #[arg(long, conflicts_with = "depth", help = recursive_help())]
     recursive: bool,
+}
+
+fn recursive_help() -> String {
+    format!(
+        "Follow paths up to {RECURSIVE_TRAVERSAL_DEPTH} edges deep; --limit still bounds results."
+    )
 }
 
 #[derive(Args)]

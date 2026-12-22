@@ -20,14 +20,15 @@ Ask Pi to scan or search whenever the question names a code identifier — a fun
 - `code2graph_symbol_search` — search definitions by name, signature, kind, or file.
 - `code2graph_callers` / `code2graph_callees` — indexed relations.
 - `code2graph_impact` — bounded reverse-impact traversal.
+- `code2graph_trace` — bounded forward call-trace traversal.
 
 Commands: `/code2graph status`, `/code2graph scan [path]`, and `/code2graph symbols [query]`.
 
-Search results return a lossless `id` object. Pass its JSON value as `symbolId` to relation and impact tools for an exact target; text queries can be ambiguous and are explicitly marked as such.
+Search results return a lossless `id` object. Pass its JSON value as `symbolId` to relation, impact, and trace tools for an exact target; text queries can be ambiguous and are explicitly marked as such.
 
 ## Safety, limits, and accuracy
 
-The extension reads source under the explicitly selected root using the Pi process's permissions; native extensions run with the same privileges as Pi. Review packages before installation. It honors `.gitignore` and `.ignore`, never follows directory symlinks, and always excludes dependency/build directories. Scans are cancellable, cache only a bounded number of snapshots, and cap files (1,000), a source file (1 MB), total source (25 MB), and traversal depth (32). `refresh: true` forces a new snapshot.
+The extension reads source under the explicitly selected root using the Pi process's permissions; native extensions run with the same privileges as Pi. Review packages before installation. It honors `.gitignore` and `.ignore`, never follows directory symlinks, and always excludes dependency/build directories. Scans are cancellable, cache only a bounded number of snapshots, and cap files (1,000), a source file (1 MB), total source (25 MB), and traversal depth (10). `refresh: true` forces a new snapshot.
 
 Edges carry a confidence. Name-tier resolution is recall-first and can be ambiguous; scope-tier resolution is more precise where supported but remains syntactic, not type-checker complete.
 

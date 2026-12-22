@@ -3,7 +3,7 @@
 use code2graph::{
     CodeGraph, Confidence, Descriptor, Edge, Occurrence, Provenance, RefRole, SymbolId,
 };
-use code2graph_query::{EdgeFilter, GraphIndex, TraversalOptions};
+use code2graph_query::{EdgeFilter, GraphIndex, TraversalOptions, TraversalTruncation};
 
 fn id(name: &str) -> SymbolId {
     SymbolId::global("rust", vec![Descriptor::Term(name.into())])
@@ -177,8 +177,103 @@ fn thousand_edge_depth_bound_omits_only_deeper_reachable_nodes_in_both_direction
     assert_eq!(forward.steps.len(), 1_000);
     assert_eq!(forward.steps.last().unwrap().symbol, ids[1_000]);
     assert!(forward.truncated);
+    assert_eq!(
+        forward.truncation,
+        TraversalTruncation {
+            depth: true,
+            limit: false,
+        }
+    );
     let reverse = graph.impact(&ids[1_001], options(1_000, 2_000));
     assert_eq!(reverse.steps.len(), 1_000);
     assert_eq!(reverse.steps.last().unwrap().symbol, ids[1]);
     assert!(reverse.truncated);
+    assert_eq!(
+        reverse.truncation,
+        TraversalTruncation {
+            depth: true,
+            limit: false,
+        }
+    );
+}
+
+#[test]
+fn forward_trace_handles_empty_leaf_non_call_roles_and_shuffled_determinism() {
+    let seed = id("seed");
+    let reader = id("reader");
+    let target = id("target");
+    let leaf = id("leaf");
+    let mut read_edge = edge(&seed, &reader, Confidence::Exact, 0);
+    read_edge.role = RefRole::Read;
+    let mut import_edge = edge(&reader, &target, Confidence::Scoped, 1);
+    import_edge.role = RefRole::Import;
+    let call_edge = edge(&seed, &leaf, Confidence::Exact, 2);
+
+    let forward_graph = graph(vec![
+        read_edge.clone(),
+        import_edge.clone(),
+        call_edge.clone(),
+    ]);
+    let reversed_graph = graph(vec![call_edge, import_edge, read_edge]);
+
+    // Isolated / leaf seed produces an empty, non-truncated traversal.
+    let leaf_result = forward_graph.trace(&leaf, options(10, 10));
+    assert!(leaf_result.steps.is_empty());
+    assert!(!leaf_result.truncated);
+    assert_eq!(leaf_result.truncation, TraversalTruncation::default());
+
+    // Unfiltered EdgeFilter traverses non-Call roles (Read, Import) as well as Call.
+    let unfiltered = TraversalOptions {
+        filter: EdgeFilter::new(Confidence::Heuristic),
+        max_depth: 10,
+        max_nodes: 10,
+    };
+    let all_forward = forward_graph.trace(&seed, unfiltered);
+    let all_reversed = reversed_graph.trace(&seed, unfiltered);
+    assert_eq!(all_forward, all_reversed);
+    assert_eq!(
+        all_forward
+            .steps
+            .iter()
+            .map(|step| (&step.symbol, step.depth))
+            .collect::<Vec<_>>(),
+        vec![(&leaf, 1), (&reader, 1), (&target, 2)]
+    );
+
+    // Explicit non-Call role filter traverses only matching role edges.
+    let read_only = forward_graph.trace(
+        &seed,
+        TraversalOptions {
+            filter: EdgeFilter::new(Confidence::Heuristic).with_role(RefRole::Read),
+            max_depth: 10,
+            max_nodes: 10,
+        },
+    );
+    assert_eq!(
+        read_only
+            .steps
+            .iter()
+            .map(|step| &step.symbol)
+            .collect::<Vec<_>>(),
+        vec![&reader]
+    );
+    assert!(!read_only.truncated);
+
+    // Limit-only truncation sets `truncation.limit` without `truncation.depth`.
+    let limited = forward_graph.trace(
+        &seed,
+        TraversalOptions {
+            filter: EdgeFilter::new(Confidence::Heuristic),
+            max_depth: 10,
+            max_nodes: 1,
+        },
+    );
+    assert!(limited.truncated);
+    assert_eq!(
+        limited.truncation,
+        TraversalTruncation {
+            depth: false,
+            limit: true,
+        }
+    );
 }

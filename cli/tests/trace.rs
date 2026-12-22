@@ -120,6 +120,10 @@ fn trace_follows_callees_breadth_first_and_handles_diamonds_and_cycles() {
 
     let human = Command::new(env!("CARGO_BIN_EXE_c2g"))
         .current_dir(project)
+        .env("XDG_CACHE_HOME", cache)
+        .env("HOME", cache)
+        .env("LOCALAPPDATA", cache)
+        .env("APPDATA", cache)
         .args(["trace", "entry", "--no-cache"])
         .output()
         .unwrap();
@@ -132,6 +136,33 @@ fn trace_follows_callees_breadth_first_and_handles_diamonds_and_cycles() {
             alpha["scip"].as_str().unwrap()
         )),
         "{human}"
+    );
+    assert!(
+        human.contains("depth limit reached"),
+        "default depth=2 truncation should report depth limit: {human}"
+    );
+
+    let limit_human = Command::new(env!("CARGO_BIN_EXE_c2g"))
+        .current_dir(project)
+        .env("XDG_CACHE_HOME", cache)
+        .env("HOME", cache)
+        .env("LOCALAPPDATA", cache)
+        .env("APPDATA", cache)
+        .args([
+            "trace",
+            "entry",
+            "--recursive",
+            "--limit",
+            "2",
+            "--no-cache",
+        ])
+        .output()
+        .unwrap();
+    assert!(limit_human.status.success());
+    let limit_human = String::from_utf8(limit_human.stdout).unwrap();
+    assert!(
+        limit_human.contains("result limit reached"),
+        "recursive --limit truncation should report result limit: {limit_human}"
     );
 }
 

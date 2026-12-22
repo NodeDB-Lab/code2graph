@@ -12,6 +12,7 @@ export interface NativeGraphIndex {
   incoming(id: SymbolId, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): EdgeFact[];
   outgoing(id: SymbolId, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): EdgeFact[];
   impact(id: SymbolId, maxDepth: number, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): NativeImpactResult;
+  trace(id: SymbolId, maxDepth: number, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): NativeImpactResult;
 }
 export interface Native {
   extract(file: string, source: string): FileFacts;

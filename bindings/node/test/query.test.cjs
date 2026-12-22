@@ -109,6 +109,23 @@ function fixture(reverseEdges = false) {
   assert.equal(nodeBound.truncated, true)
   assert.deepEqual(nodeBound.steps.map((step) => step.symbol), [ids.callerA])
 
+  const fullTrace = index.trace(ids.callerB, 10, 10, 'Call', 'Exact', 'ScopeGraph')
+  assert.equal(fullTrace.truncated, false)
+  assert.deepEqual(fullTrace.steps.map((step) => [step.symbol, step.depth]), [
+    [ids.callerA, 1],
+    [ids.endpoint, 2],
+    [ids.sameDisplayEndpoint, 3],
+  ])
+  assert.deepEqual(fullTrace.steps[1].parent, ids.callerA)
+
+  const traceDepthBound = index.trace(ids.callerB, 1, 10, 'Call', 'Exact', 'ScopeGraph')
+  assert.equal(traceDepthBound.truncated, true)
+  assert.deepEqual(traceDepthBound.steps.map((step) => step.symbol), [ids.callerA])
+
+  const traceNodeBound = index.trace(ids.callerB, 10, 1, 'Call', 'Exact', 'ScopeGraph')
+  assert.equal(traceNodeBound.truncated, true)
+  assert.deepEqual(traceNodeBound.steps.map((step) => step.symbol), [ids.callerA])
+
   assert.throws(
     () => new GraphIndex({ symbols: [{ id: ids.rustShared.scip }], edges: [] }),
     /graph symbols.id must be a lossless SymbolId serde object/,
@@ -117,6 +134,7 @@ function fixture(reverseEdges = false) {
   assert.throws(() => index.incoming({ version: 1, scip: ids.rustShared.scip }, 1), /SymbolId wire requires lang/)
   assert.throws(() => index.incoming(ids.endpoint, 0), /limit must be a positive u32/)
   assert.throws(() => index.impact(ids.endpoint, 1, 0), /limit must be a positive u32/)
+  assert.throws(() => index.trace(ids.callerB, 1, 0), /limit must be a positive u32/)
   assert.throws(() => index.incoming(ids.endpoint, 1, 'call'), /invalid role/)
   assert.throws(() => index.incoming(ids.endpoint, 1, undefined, 'exact'), /invalid min_confidence/)
   assert.throws(() => index.incoming(ids.endpoint, 1, undefined, undefined, 'scope_graph'), /invalid provenance/)
@@ -134,5 +152,9 @@ function fixture(reverseEdges = false) {
   assert.deepEqual(
     left.impact(first.ids.endpoint, 10, 10, 'Call', 'Exact', 'ScopeGraph'),
     right.impact(second.ids.endpoint, 10, 10, 'Call', 'Exact', 'ScopeGraph'),
+  )
+  assert.deepEqual(
+    left.trace(first.ids.callerB, 10, 10, 'Call', 'Exact', 'ScopeGraph'),
+    right.trace(second.ids.callerB, 10, 10, 'Call', 'Exact', 'ScopeGraph'),
   )
 }

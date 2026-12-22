@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use code2graph::{EdgeKey, RefRole, SymbolId, SymbolKind};
-use code2graph_query::{EdgeFilter, GraphRead, TraversalOptions};
+use code2graph_query::{EdgeFilter, GraphRead, TraversalOptions, TraversalTruncation};
 
 use crate::commands::QueryCommandContext;
 use crate::commands::relations::{RelationDirection, relation_output};
@@ -63,7 +63,7 @@ where
         },
     )?;
     let mut rows: Vec<(ImpactOutput, EdgeKey)> = Vec::new();
-    let mut truncated = false;
+    let mut truncation = TraversalTruncation::default();
     // `--limit` is a command-wide output bound, not a fresh allowance for each
     // ambiguous seed. Preserve independent traversals while allocating the
     // remaining capacity in the selector's stable structural-ID order. Even at
@@ -80,7 +80,7 @@ where
             min_confidence: request.min_confidence,
             provenance: None,
         };
-        truncated |= append_seed_traversal(
+        truncation = truncation.merge(append_seed_traversal(
             context.index,
             seed,
             request.direction,
@@ -90,7 +90,7 @@ where
                 max_nodes: request.max_nodes,
             },
             &mut rows,
-        )?;
+        )?);
     }
     rows.sort_by(|(left, left_edge), (right, right_edge)| {
         (&left.seed, left.depth, &left.symbol, left_edge).cmp(&(
@@ -117,7 +117,8 @@ where
     });
     envelope.total = total;
     envelope.returned = envelope.results.len();
-    envelope.truncated = truncated;
+    envelope.truncated = truncation.any();
+    envelope.truncation_detail = truncation.any().then_some(truncation);
     Ok(envelope)
 }
 
@@ -151,7 +152,7 @@ pub(crate) fn append_seed_impact<R>(
     max_depth: u32,
     global_max_nodes: usize,
     rows: &mut Vec<(ImpactOutput, EdgeKey)>,
-) -> Result<bool>
+) -> Result<TraversalTruncation>
 where
     R: GraphRead,
     R::Error: Into<crate::CliError>,
@@ -175,7 +176,7 @@ fn append_seed_traversal<R>(
     direction: RelationDirection,
     mut options: TraversalOptions,
     rows: &mut Vec<(ImpactOutput, EdgeKey)>,
-) -> Result<bool>
+) -> Result<TraversalTruncation>
 where
     R: GraphRead,
     R::Error: Into<crate::CliError>,
@@ -186,7 +187,7 @@ where
         RelationDirection::Outgoing => code2graph_query::trace(index, seed, options),
     }
     .map_err(Into::into)?;
-    let truncated = traversal.truncated;
+    let truncation = traversal.truncation;
     rows.extend(traversal.steps.into_iter().map(|step| {
         let key = step.via.key();
         (
@@ -201,7 +202,7 @@ where
             key,
         )
     }));
-    Ok(truncated)
+    Ok(truncation)
 }
 
 #[cfg(test)]
@@ -210,7 +211,7 @@ mod tests {
         ByteSpan, CodeGraph, Confidence, Descriptor, Edge, Occurrence, Provenance, RefRole, Symbol,
         SymbolId, SymbolKind, Visibility,
     };
-    use code2graph_query::{EdgeFilter, GraphIndex};
+    use code2graph_query::{EdgeFilter, GraphIndex, TraversalTruncation};
 
     use super::{append_seed_impact, default_impact_role};
 
@@ -282,15 +283,19 @@ mod tests {
         .unwrap();
         let filter = EdgeFilter::new(Confidence::Scoped).with_role(RefRole::Call);
         let mut rows = Vec::new();
-        let mut truncated = false;
+        let mut truncation = TraversalTruncation::default();
         for seed in [&seed_a, &seed_b] {
-            truncated |= append_seed_impact(&index, seed, filter, 5, 1, &mut rows).unwrap();
+            truncation = truncation
+                .merge(append_seed_impact(&index, seed, filter, 5, 1, &mut rows).unwrap());
         }
 
         assert_eq!(rows.len(), 1, "the limit is global rather than per seed");
         assert_eq!(rows[0].0.seed, seed_a);
         assert_eq!(rows[0].0.symbol, caller_a);
-        assert!(truncated, "the omitted second traversal must be reported");
+        assert!(
+            truncation.limit && !truncation.depth,
+            "the omitted second traversal must be reported as limit-truncated"
+        );
     }
 
     #[test]
@@ -314,12 +319,13 @@ mod tests {
         .unwrap();
         let filter = EdgeFilter::new(Confidence::Scoped).with_role(RefRole::Call);
         let mut rows = Vec::new();
-        let mut truncated = false;
+        let mut truncation = TraversalTruncation::default();
         for seed in [&seed_a, &seed_b] {
-            truncated |= append_seed_impact(&index, seed, filter, 10, 20, &mut rows).unwrap();
+            truncation = truncation
+                .merge(append_seed_impact(&index, seed, filter, 10, 20, &mut rows).unwrap());
         }
 
-        assert!(!truncated);
+        assert!(!truncation.any());
         assert_eq!(rows.iter().filter(|(row, _)| row.seed == seed_a).count(), 3);
         assert_eq!(rows.iter().filter(|(row, _)| row.seed == seed_b).count(), 4);
         assert_eq!(

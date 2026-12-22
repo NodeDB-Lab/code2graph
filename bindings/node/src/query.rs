@@ -2,7 +2,7 @@
 
 //! Owned native graph-index query surface.
 
-use code2graph_query::{GraphIndex as NativeGraphIndex, ImpactOptions};
+use code2graph_query::{GraphIndex as NativeGraphIndex, TraversalOptions, TraversalResult};
 use napi_derive::napi;
 use serde_json::{Value, json};
 
@@ -105,28 +105,51 @@ impl GraphIndex {
         provenance: Option<String>,
     ) -> napi::Result<Value> {
         let id = symbol_id(id)?;
-        let options = ImpactOptions {
+        let options = TraversalOptions {
             filter: edge_filter(role, min_confidence, provenance)?,
             max_depth,
             max_nodes: positive_limit(limit)?,
         };
-        let result = self.inner.impact(&id, options);
-        let steps = result
-            .steps
-            .into_iter()
-            .map(|step| {
-                json!({
-                    "symbol": step.symbol,
-                    "parent": step.parent,
-                    "depth": step.depth,
-                    "path_confidence": step.path_confidence,
-                    "via": step.via,
-                })
-            })
-            .collect::<Vec<_>>();
-        Ok(json!({
-            "steps": steps,
-            "truncated": result.truncated,
-        }))
+        Ok(traversal_result_json(self.inner.impact(&id, options)))
     }
+
+    /// Return bounded forward-reachability rows and whether a bound omitted a match.
+    #[napi]
+    pub fn trace(
+        &self,
+        id: Value,
+        max_depth: u32,
+        limit: u32,
+        role: Option<String>,
+        min_confidence: Option<String>,
+        provenance: Option<String>,
+    ) -> napi::Result<Value> {
+        let id = symbol_id(id)?;
+        let options = TraversalOptions {
+            filter: edge_filter(role, min_confidence, provenance)?,
+            max_depth,
+            max_nodes: positive_limit(limit)?,
+        };
+        Ok(traversal_result_json(self.inner.trace(&id, options)))
+    }
+}
+
+fn traversal_result_json(result: TraversalResult) -> Value {
+    let steps = result
+        .steps
+        .into_iter()
+        .map(|step| {
+            json!({
+                "symbol": step.symbol,
+                "parent": step.parent,
+                "depth": step.depth,
+                "path_confidence": step.path_confidence,
+                "via": step.via,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "steps": steps,
+        "truncated": result.truncated,
+    })
 }
