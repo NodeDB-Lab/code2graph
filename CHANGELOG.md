@@ -4,6 +4,24 @@ All notable changes to `code2graph` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0]
+
+### Added
+
+- **Forward call tracing**: Added the `c2g trace` CLI command, `code2graph_query::trace`, `GraphIndex::trace` across Rust, Node.js, and Python bindings, and the `code2graph_trace` tool in the Pi extension.
+- **Recursive traversal**: Added `--recursive` traversal (up to 1,000 edges deep) for `c2g trace`, `c2g impact`, and `c2g diff-impact`.
+- **Structured truncation reporting**: Added truncation details distinguishing `depth` limits from `--limit` on traversal results in `code2graph-query`, Node.js, and Python bindings, plus clearer human CLI truncation messages.
+
+### Changed
+
+- **`0.x` Rust API updates**: `TraversalResult` is now `#[non_exhaustive]` and includes `truncation`; `CommandRequest` and `CommandOutput` add `Trace` variants; `OutputEnvelope` equality compares wire fields only.
+
+### Fixed
+
+- Accurate truncation reporting in the Pi extension when multiple targets overlap.
+- Clearer native-binding version validation in the Pi extension when `GraphIndex.trace` is missing.
+- Release workflow reliability: longer npm publish propagation polling, cleaner GitHub Release creation, and Pi workflow authentication and smoke-test setup.
+
 ## [0.1.1]
 
 ### Fixed
