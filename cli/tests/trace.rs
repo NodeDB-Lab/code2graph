@@ -304,8 +304,8 @@ fn recursive_impact_continues_backwards_beyond_the_default_depth() {
 }
 
 #[test]
-fn recursive_and_explicit_depth_are_mutually_exclusive_for_both_commands() {
-    for command in ["trace", "impact"] {
+fn recursive_and_explicit_depth_are_mutually_exclusive_for_all_traversal_commands() {
+    for command in ["trace", "impact", "diff-impact"] {
         let output = Command::new(env!("CARGO_BIN_EXE_c2g"))
             .args([command, "entry", "--recursive", "--depth", "3", "--json"])
             .output()
@@ -319,15 +319,17 @@ fn recursive_and_explicit_depth_are_mutually_exclusive_for_both_commands() {
 }
 
 #[test]
-fn recursive_flag_selects_the_same_finite_depth_for_both_commands() {
-    for command in ["trace", "impact"] {
+fn recursive_flag_selects_the_same_finite_depth_for_all_traversal_commands() {
+    for command in ["trace", "impact", "diff-impact"] {
         let ParseOutcome::Request(request) =
             parse_from(["c2g", command, "entry", "--recursive"]).unwrap()
         else {
             panic!("expected executable {command} request")
         };
         let depth = match request.command {
-            CommandRequest::Trace { depth, .. } | CommandRequest::Impact { depth, .. } => depth,
+            CommandRequest::Trace { depth, .. }
+            | CommandRequest::Impact { depth, .. }
+            | CommandRequest::DiffImpact { depth, .. } => depth,
             _ => panic!("expected traversal request"),
         };
         assert_eq!(depth, 1_000);

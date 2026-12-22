@@ -23,7 +23,7 @@ strings, config values, comments, error text, non-source files, unsupported lang
 - `usages <sym>` / `callers` / `callees` — where it is used, who calls it, what it calls
 - `impact <sym> --depth N` — blast radius: what transitively breaks if this changes
 - `trace <sym> --depth N` — follow calls forward from an entrypoint
-- `diff-impact [BASE]` — blast radius of the current git diff vs BASE
+- `diff-impact [BASE] --depth N` — blast radius of the current git diff vs BASE
 - `module-deps` — cross-file dependency edges; `references`/`imports <file>` — per-file edges
 
 **Workflow** — index once, then query.
@@ -40,7 +40,7 @@ strings, config values, comments, error text, non-source files, unsupported lang
   questions. `--json` for machine-readable output.
 - `--tier scope` (default) is precise; `--tier name` is recall-first; `--tier dense`
   unions all resolvers — filter on each edge's `Confidence`.
-- For `trace` and `impact`, `--recursive` follows paths up to 1,000 edges deep instead
+- For `trace`, `impact`, and `diff-impact`, `--recursive` follows paths up to 1,000 edges deep instead
   of the default depth of two. `--limit` still bounds results (default 50), and
   `truncated` indicates that a bound omitted reachable symbols.
 ```

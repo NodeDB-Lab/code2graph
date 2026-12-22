@@ -249,6 +249,8 @@ struct DiffImpactCommand {
     role: Option<RefRole>,
     #[arg(long, default_value_t = DEFAULT_IMPACT_DEPTH)]
     depth: u32,
+    #[arg(long, conflicts_with = "depth", help = recursive_help())]
+    recursive: bool,
 }
 
 impl RawCli {
@@ -382,7 +384,11 @@ impl RawCli {
             RawCommand::DiffImpact(value) => CommandRequest::DiffImpact {
                 base: value.base,
                 role: value.role,
-                depth: value.depth,
+                depth: if value.recursive {
+                    RECURSIVE_TRAVERSAL_DEPTH
+                } else {
+                    value.depth
+                },
             },
             RawCommand::Imports { file } => CommandRequest::Imports { file },
             RawCommand::ModuleDeps => CommandRequest::ModuleDeps,
