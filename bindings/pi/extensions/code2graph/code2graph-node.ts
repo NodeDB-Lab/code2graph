@@ -6,7 +6,7 @@ import type { CodeGraph, Confidence, EdgeFact, FileFacts, Provenance, RefRole, S
 
 const require = createRequire(import.meta.url);
 export interface NativeImpactStep { symbol: SymbolId; parent: SymbolId; depth: number; path_confidence: Confidence; via: EdgeFact }
-export interface NativeImpactResult { steps: NativeImpactStep[]; truncated: boolean }
+export interface NativeImpactResult { steps: NativeImpactStep[]; truncated: boolean; truncation?: { depth: boolean; limit: boolean } }
 export interface NativeGraphIndex {
   symbol(id: SymbolId): SymbolFact | null;
   incoming(id: SymbolId, limit: number, role?: RefRole | null, minConfidence?: Confidence | null, provenance?: Provenance | null): EdgeFact[];
@@ -27,6 +27,7 @@ let injectedNative: Native | undefined;
 export function validateNative(value: unknown): Native {
   const native = value as Partial<Native>;
   if (typeof native?.extract !== "function" || typeof native.extractWithBindings !== "function" || typeof native.buildGraph !== "function" || typeof native.languageOf !== "function" || typeof native.GraphIndex !== "function") throw new TypeError("package did not expose extract, extractWithBindings, buildGraph, languageOf, and GraphIndex");
+  if (typeof native.GraphIndex.prototype?.trace !== "function") throw new TypeError("GraphIndex.trace is required (@nodedb-lab/code2graph >= 0.2.0)");
   return native as Native;
 }
 

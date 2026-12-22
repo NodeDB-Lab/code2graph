@@ -2,11 +2,11 @@
 
 //! Owned native graph-index query surface.
 
-use code2graph_query::{GraphIndex as NativeGraphIndex, ImpactOptions};
+use code2graph_query::{GraphIndex as NativeGraphIndex, TraversalOptions, TraversalResult};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pythonize::pythonize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::convert::{code_graph, edge_filter, positive_limit, symbol_id};
 
@@ -113,29 +113,62 @@ impl GraphIndex {
         provenance: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let id = symbol_id(id)?;
-        let options = ImpactOptions {
+        let options = TraversalOptions {
             filter: edge_filter(role, min_confidence, provenance)?,
             max_depth,
             max_nodes: positive_limit(limit)?,
         };
         let result = self.inner.impact(&id, options);
-        let steps = result
-            .steps
-            .into_iter()
-            .map(|step| {
-                json!({
-                    "symbol": step.symbol,
-                    "parent": step.parent,
-                    "depth": step.depth,
-                    "path_confidence": step.path_confidence,
-                    "via": step.via,
-                })
-            })
-            .collect::<Vec<_>>();
-        let value = json!({
-            "steps": steps,
-            "truncated": result.truncated,
-        });
-        pythonize(py, &value).map_err(Into::into)
+        pythonize(py, &traversal_result_json(result)).map_err(Into::into)
     }
+
+    /// Return bounded forward-reachability rows and whether a bound omitted a match.
+    #[pyo3(signature = (id, max_depth, limit, role = None, min_confidence = None, provenance = None))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the public Python signature mirrors the Node binding's explicit filter fields"
+    )]
+    fn trace<'py>(
+        &self,
+        py: Python<'py>,
+        id: &Bound<'py, PyAny>,
+        max_depth: u32,
+        limit: u32,
+        role: Option<&str>,
+        min_confidence: Option<&str>,
+        provenance: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let id = symbol_id(id)?;
+        let options = TraversalOptions {
+            filter: edge_filter(role, min_confidence, provenance)?,
+            max_depth,
+            max_nodes: positive_limit(limit)?,
+        };
+        let result = self.inner.trace(&id, options);
+        pythonize(py, &traversal_result_json(result)).map_err(Into::into)
+    }
+}
+
+fn traversal_result_json(result: TraversalResult) -> Value {
+    let steps = result
+        .steps
+        .into_iter()
+        .map(|step| {
+            json!({
+                "symbol": step.symbol,
+                "parent": step.parent,
+                "depth": step.depth,
+                "path_confidence": step.path_confidence,
+                "via": step.via,
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "steps": steps,
+        "truncated": result.truncated,
+        "truncation": {
+            "depth": result.truncation.depth,
+            "limit": result.truncation.limit,
+        },
+    })
 }

@@ -128,6 +128,7 @@ class GraphIndexQueryTests(unittest.TestCase):
 
         full_impact = index.impact(ids["endpoint"], 10, 10, "Call", "Exact", "ScopeGraph")
         self.assertFalse(full_impact["truncated"])
+        self.assertEqual(full_impact["truncation"], {"depth": False, "limit": False})
         self.assertNotIn("visited", full_impact)
         self.assertEqual(
             [(step["symbol"], step["depth"]) for step in full_impact["steps"]],
@@ -137,13 +138,41 @@ class GraphIndexQueryTests(unittest.TestCase):
 
         depth_bound = index.impact(ids["endpoint"], 1, 10, "Call", "Exact", "ScopeGraph")
         self.assertTrue(depth_bound["truncated"])
+        self.assertEqual(depth_bound["truncation"], {"depth": True, "limit": False})
         self.assertEqual(
             [step["symbol"] for step in depth_bound["steps"]],
             [ids["caller_a"], ids["caller_c"]],
         )
         node_bound = index.impact(ids["endpoint"], 10, 1, "Call", "Exact", "ScopeGraph")
         self.assertTrue(node_bound["truncated"])
+        self.assertEqual(node_bound["truncation"], {"depth": False, "limit": True})
         self.assertEqual([step["symbol"] for step in node_bound["steps"]], [ids["caller_a"]])
+
+        full_trace = index.trace(ids["caller_b"], 10, 10, "Call", "Exact", "ScopeGraph")
+        self.assertFalse(full_trace["truncated"])
+        self.assertEqual(full_trace["truncation"], {"depth": False, "limit": False})
+        self.assertNotIn("visited", full_trace)
+        self.assertEqual(
+            [(step["symbol"], step["depth"]) for step in full_trace["steps"]],
+            [
+                (ids["caller_a"], 1),
+                (ids["endpoint"], 2),
+                (ids["same_display_endpoint"], 3),
+            ],
+        )
+        self.assertEqual(full_trace["steps"][1]["parent"], ids["caller_a"])
+
+        trace_depth_bound = index.trace(ids["caller_b"], 1, 10, "Call", "Exact", "ScopeGraph")
+        self.assertTrue(trace_depth_bound["truncated"])
+        self.assertEqual(trace_depth_bound["truncation"], {"depth": True, "limit": False})
+        self.assertEqual(
+            [step["symbol"] for step in trace_depth_bound["steps"]],
+            [ids["caller_a"]],
+        )
+        trace_node_bound = index.trace(ids["caller_b"], 10, 1, "Call", "Exact", "ScopeGraph")
+        self.assertTrue(trace_node_bound["truncated"])
+        self.assertEqual(trace_node_bound["truncation"], {"depth": False, "limit": True})
+        self.assertEqual([step["symbol"] for step in trace_node_bound["steps"]], [ids["caller_a"]])
 
     def test_rejects_lossy_or_malformed_ids_filters_and_zero_limits(self):
         data = fixture()
@@ -160,6 +189,8 @@ class GraphIndexQueryTests(unittest.TestCase):
             index.incoming(ids["endpoint"], 0)
         with self.assertRaisesRegex(ValueError, "limit must be a positive u32"):
             index.impact(ids["endpoint"], 1, 0)
+        with self.assertRaisesRegex(ValueError, "limit must be a positive u32"):
+            index.trace(ids["caller_b"], 1, 0)
         with self.assertRaisesRegex(ValueError, "invalid role"):
             index.incoming(ids["endpoint"], 1, "call")
         with self.assertRaisesRegex(ValueError, "invalid min_confidence"):
@@ -179,6 +210,10 @@ class GraphIndexQueryTests(unittest.TestCase):
         self.assertEqual(
             left.impact(first["ids"]["endpoint"], 10, 10, "Call", "Exact", "ScopeGraph"),
             right.impact(second["ids"]["endpoint"], 10, 10, "Call", "Exact", "ScopeGraph"),
+        )
+        self.assertEqual(
+            left.trace(first["ids"]["caller_b"], 10, 10, "Call", "Exact", "ScopeGraph"),
+            right.trace(second["ids"]["caller_b"], 10, 10, "Call", "Exact", "ScopeGraph"),
         )
 
 

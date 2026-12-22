@@ -93,6 +93,7 @@ function fixture(reverseEdges = false) {
 
   const fullImpact = index.impact(ids.endpoint, 10, 10, 'Call', 'Exact', 'ScopeGraph')
   assert.equal(fullImpact.truncated, false)
+  assert.deepEqual(fullImpact.truncation, { depth: false, limit: false })
   assert.equal(Object.prototype.hasOwnProperty.call(fullImpact, 'visited'), false)
   assert.deepEqual(fullImpact.steps.map((step) => [step.symbol, step.depth]), [
     [ids.callerA, 1],
@@ -103,14 +104,17 @@ function fixture(reverseEdges = false) {
 
   const depthBound = index.impact(ids.endpoint, 1, 10, 'Call', 'Exact', 'ScopeGraph')
   assert.equal(depthBound.truncated, true)
+  assert.deepEqual(depthBound.truncation, { depth: true, limit: false })
   assert.deepEqual(depthBound.steps.map((step) => step.symbol), [ids.callerA, ids.callerC])
 
   const nodeBound = index.impact(ids.endpoint, 10, 1, 'Call', 'Exact', 'ScopeGraph')
   assert.equal(nodeBound.truncated, true)
+  assert.deepEqual(nodeBound.truncation, { depth: false, limit: true })
   assert.deepEqual(nodeBound.steps.map((step) => step.symbol), [ids.callerA])
 
   const fullTrace = index.trace(ids.callerB, 10, 10, 'Call', 'Exact', 'ScopeGraph')
   assert.equal(fullTrace.truncated, false)
+  assert.deepEqual(fullTrace.truncation, { depth: false, limit: false })
   assert.deepEqual(fullTrace.steps.map((step) => [step.symbol, step.depth]), [
     [ids.callerA, 1],
     [ids.endpoint, 2],
@@ -120,10 +124,12 @@ function fixture(reverseEdges = false) {
 
   const traceDepthBound = index.trace(ids.callerB, 1, 10, 'Call', 'Exact', 'ScopeGraph')
   assert.equal(traceDepthBound.truncated, true)
+  assert.deepEqual(traceDepthBound.truncation, { depth: true, limit: false })
   assert.deepEqual(traceDepthBound.steps.map((step) => step.symbol), [ids.callerA])
 
   const traceNodeBound = index.trace(ids.callerB, 10, 1, 'Call', 'Exact', 'ScopeGraph')
   assert.equal(traceNodeBound.truncated, true)
+  assert.deepEqual(traceNodeBound.truncation, { depth: false, limit: true })
   assert.deepEqual(traceNodeBound.steps.map((step) => step.symbol), [ids.callerA])
 
   assert.throws(

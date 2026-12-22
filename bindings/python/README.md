@@ -8,6 +8,7 @@ Import functions and classes from the `code2graph` module:
 
 ```python
 from code2graph import (
+    GraphIndex,
     IncrementalGraph,
     build_graph,
     extract,
@@ -61,10 +62,11 @@ index.ids_with_scip(symbol_id["scip"])  # plural: SCIP display strings can colli
 index.incoming(symbol_id, 50, "Call", "Scoped", "ScopeGraph")
 index.outgoing(symbol_id, 50)
 index.impact(symbol_id, 3, 100, "Call", "Scoped", "ScopeGraph")
+index.trace(symbol_id, 3, 100, "Call", "Scoped", "ScopeGraph")
 ```
 
 Global IDs are `{ "version": 1, "scip": ..., "lang": ... }`; local IDs are `{ "version": 1, "scip": ..., "file": ... }`. `ids_with_scip` is plural because globals with different `lang` coordinates and locals with different `file` coordinates can have identical SCIP display strings. Edges may also contain endpoint-only IDs: they are traversable, but `symbol` returns `None` for them.
 
-`incoming`, `outgoing`, and `impact` accept optional `role`, `min_confidence`, and `provenance` filters. Valid role values are `Call`, `IsImplementation`, `Import`, `ModuleRef`, `TypeRef`, `Read`, and `Write`. Confidence values are `Heuristic`, `NameOnly`, `Scoped`, and `Exact`. Provenance values are `SymbolTable`, `ScopeGraph`, `FfiBridge`, `Conformance`, `LocalType`, `NormalizedName`, `External`, and `CrossArtifact`. All provided filters are conjoined. Omitted filters allow every role and provenance and use `Heuristic` as the confidence floor. `limit` must be a positive `u32`, and output order is deterministic. `impact` follows incoming edges, excludes the seed, terminates cycles, and returns `{ "steps": ..., "truncated": ... }`. `truncated` is true only if a depth or node bound omitted a matching reachable ID. No `visited` field is returned.
+`incoming`, `outgoing`, `impact`, and `trace` accept optional `role`, `min_confidence`, and `provenance` filters. Valid role values are `Call`, `IsImplementation`, `Import`, `ModuleRef`, `TypeRef`, `Read`, and `Write`. Confidence values are `Heuristic`, `NameOnly`, `Scoped`, and `Exact`. Provenance values are `SymbolTable`, `ScopeGraph`, `FfiBridge`, `Conformance`, `LocalType`, `NormalizedName`, `External`, and `CrossArtifact`. All provided filters are conjoined. Omitted filters allow every role and provenance and use `Heuristic` as the confidence floor. `limit` must be a positive `u32`, and output order is deterministic. `impact` follows incoming edges and `trace` follows outgoing edges; both exclude the seed, terminate cycles, and return `{ "steps": ..., "truncated": ..., "truncation": {"depth": bool, "limit": bool} }`. `truncated` is true only if a depth or node bound omitted a matching reachable ID, and `truncation` reports which bound triggered. No `visited` field is returned.
 
 After `maturin develop`, or after installing the wheel produced by `maturin build`, run `python -m unittest bindings/python/tests/test_api.py bindings/python/tests/test_query.py` from the repository root to exercise this surface.

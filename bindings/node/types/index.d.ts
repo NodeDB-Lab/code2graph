@@ -75,10 +75,17 @@ export interface ImpactStep {
   via: Edge
 }
 
+export interface TraversalTruncation {
+  depth: boolean
+  limit: boolean
+}
+
 export interface ImpactResult {
   steps: ImpactStep[]
   /** True only when a depth or node bound omitted a matching reachable symbol. */
   truncated: boolean
+  /** Per-bound truncation flags indicating whether depth or node limit omitted a match. */
+  truncation: TraversalTruncation
 }
 
 export type TraversalStep = ImpactStep

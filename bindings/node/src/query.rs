@@ -151,5 +151,9 @@ fn traversal_result_json(result: TraversalResult) -> Value {
     json!({
         "steps": steps,
         "truncated": result.truncated,
+        "truncation": {
+            "depth": result.truncation.depth,
+            "limit": result.truncation.limit,
+        },
     })
 }
